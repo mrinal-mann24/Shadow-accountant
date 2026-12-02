@@ -136,10 +136,10 @@ export function kindLabel(kind: string): string {
   return KIND_LABELS[kind as FollowUpKind] ?? kind
 }
 
-/** Senior accountants and admins act on follow-ups; engineers and anyone viewing as are read only (same as tickets). */
+/** Senior accountants, interns and admins act on follow-ups; engineers and anyone viewing as are read only (same as tickets). */
 export function canAct(user: { role: string; viewingAs?: unknown }): boolean {
   if (user.viewingAs) return false
-  return user.role === 'senior_accountant' || user.role === 'admin'
+  return user.role === 'senior_accountant' || user.role === 'intern' || user.role === 'admin'
 }
 
 export function actReadOnlyNote(user: { role: string; viewingAs?: unknown }): string | null {

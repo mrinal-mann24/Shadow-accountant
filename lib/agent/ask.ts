@@ -198,7 +198,7 @@ export function createCloseTool(o: {
       ticket: z.number().int().min(1).max(10_000).describe('The [n] number of the ticket, from getTickets or listTicketsAcross.'),
     }),
     execute: async ({ ticket }) => {
-      const canClose = (o.user.role === 'senior_accountant' || o.user.role === 'admin') && !o.user.viewingAs
+      const canClose = (o.user.role === 'senior_accountant' || o.user.role === 'intern' || o.user.role === 'admin') && !o.user.viewingAs
       if (!canClose) return { ok: false, error: CLOSE_NOT_ALLOWED }
       const cited = o.registry.all().find((c) => c.n === ticket && c.kind === 'ticket')
       if (!cited) return { ok: false, error: `[${ticket}] is not a ticket listed in this answer. Find it with getTickets first.` }

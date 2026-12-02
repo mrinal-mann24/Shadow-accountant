@@ -30,7 +30,7 @@ export type SaveTranscriptInput = {
  * storing (CLAUDE.md: never store client passwords).
  */
 export async function saveClientTranscript(user: AppUser, input: SaveTranscriptInput): Promise<{ id: string }> {
-  assertCanMutate(user, ['senior_accountant', 'admin', 'engineer'])
+  assertCanMutate(user, ['senior_accountant', 'intern', 'admin', 'engineer'])
   const db = createAdminSupabase()
   if (!(await canAccessClient(db, user, input.clientId))) throw new ForbiddenError()
 

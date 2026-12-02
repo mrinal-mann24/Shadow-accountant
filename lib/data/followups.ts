@@ -100,7 +100,7 @@ export async function listDueFollowUps(user: AppUser, o: { limit?: number; now?:
 }
 
 /**
- * Done, cancel or extend one follow-up. Senior accountant (own clients) or admin, never while viewing as.
+ * Done, cancel or extend one follow-up. Senior accountant or intern (own clients) or admin, never while viewing as.
  * Throws ForbiddenError when the follow-up's client is outside the user's scope, Error('Follow-up not found.'),
  * Error('This follow-up is already closed.') or, for extend on a repeat ask,
  * Error('Only promises and document requests can be extended.'). Extend moves the deadline to 19:00 IST one
@@ -114,7 +114,7 @@ export async function followUpAction(
   action: FollowUpAction,
   now = new Date(),
 ): Promise<FollowUpView> {
-  assertCanMutate(user, ['senior_accountant', 'admin'])
+  assertCanMutate(user, ['senior_accountant', 'intern', 'admin'])
   const db = createAdminSupabase()
   const { data, error } = id
     ? await db.from('follow_ups').select(FOLLOW_UP_COLS).eq('id', id).maybeSingle()

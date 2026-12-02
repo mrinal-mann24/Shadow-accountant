@@ -3,6 +3,8 @@ import type { User } from '@supabase/supabase-js'
 import { createAdminSupabase } from '@/lib/supabase/admin'
 import { findVaByEmail, isTrustedSessionUser, normaliseEmail, resolveAppUser, type VaRecord } from '@/lib/auth/roles'
 import type { AppUser } from '@/lib/auth/types'
+import { expandClientFamily, loadInterns } from '@/lib/team'
+import { findInternByEmail, type InternRecord } from '@/lib/team/members'
 
 // Maps the email of a Teams member (from the Bot Framework roster, so already verified by Microsoft) to the same
 // AppUser the web app would build: role from app_metadata.role of a trusted (Microsoft SSO) auth user, otherwise
@@ -18,9 +20,15 @@ export type IdentityDeps = {
   loadVas: () => Promise<VaRecord[]>
   /** One page (1-based) of Supabase auth users. */
   listUsers: (page: number, perPage: number) => Promise<User[]>
+  /** Interns from settings 'team_members'. Missing: nobody resolves as an intern by email. */
+  loadInterns?: () => Promise<InternRecord[]>
+  /** An intern's clients plus their sub-groups. Missing: the listed clients only. */
+  expandClients?: (clientIds: readonly string[]) => Promise<string[]>
 }
 
 export const defaultIdentityDeps: IdentityDeps = {
+  loadInterns: () => loadInterns(createAdminSupabase()),
+  expandClients: (ids) => expandClientFamily(createAdminSupabase(), ids),
   loadVas: async () => {
     const { data, error } = await createAdminSupabase().from('vas').select('va_id, va_name, email').order('va_name')
     if (error) throw new Error(`appUserByEmail: vas: ${error.message}`)
@@ -55,15 +63,38 @@ export function isGuestEmail(email: string | null | undefined): boolean {
   return (email ?? '').toUpperCase().includes('#EXT#')
 }
 
+/** An intern's clients plus sub-groups. A failed read gives no clients (never more), so the intern just sees nothing. */
+async function internClients(deps: IdentityDeps, ids: string[]): Promise<string[]> {
+  if (!deps.expandClients) return ids
+  try {
+    return await deps.expandClients(ids)
+  } catch (e) {
+    console.error('appUserByEmail: intern clients:', e instanceof Error ? e.message : e)
+    return []
+  }
+}
+
 /** The AppUser for an email, or null when the email is unknown, a guest, or has no access. */
 export async function appUserByEmailWith(deps: IdentityDeps, rawEmail: string): Promise<AppUser | null> {
   const email = normaliseEmail(rawEmail)
   if (!email || !email.includes('@') || isGuestEmail(email)) return null
-  const [vas, authUser] = await Promise.all([deps.loadVas(), findAuthUser(deps, email)])
+  const [vas, authUser, interns] = await Promise.all([
+    deps.loadVas(),
+    findAuthUser(deps, email),
+    // A failed intern read must not take the bot down for seniors and admins: no interns this time instead.
+    deps.loadInterns
+      ? deps.loadInterns().catch((e: unknown) => {
+          console.error('appUserByEmail: interns:', e instanceof Error ? e.message : e)
+          return [] as InternRecord[]
+        })
+      : Promise.resolve([] as InternRecord[]),
+  ])
   const va = findVaByEmail(vas, email)
+  const internRow = findInternByEmail(interns, email)
   // An auth user with any non-Microsoft identity (or an unconfirmed email) is ignored, as on web sign-in.
   const trusted = authUser && isTrustedSessionUser(authUser) ? authUser : null
-  if (!trusted && !va) return null
+  if (!trusted && !va && !internRow) return null
+  const intern = internRow ? { name: internRow.name, clientIds: await internClients(deps, internRow.clientIds) } : null
   return resolveAppUser(
     {
       id: trusted ? trusted.id : `teams:${email}`,
@@ -72,6 +103,7 @@ export async function appUserByEmailWith(deps: IdentityDeps, rawEmail: string): 
       appRole: trusted?.app_metadata?.role,
     },
     va,
+    intern,
   )
 }
 

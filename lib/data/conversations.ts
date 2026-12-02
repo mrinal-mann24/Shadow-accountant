@@ -202,11 +202,11 @@ export function buildConversationUpdate(patch: ConversationPatch, now: Date): Up
 }
 
 /**
- * Senior accountant (own clients) or admin. Never while viewing as. Throws ForbiddenError when the
+ * Senior accountant or intern (own clients) or admin. Never while viewing as. Throws ForbiddenError when the
  * ticket is outside the user's scope, Error('Ticket not found.') when it does not exist.
  */
 export async function updateConversation(user: AppUser, id: string, patch: ConversationPatch): Promise<void> {
-  assertCanMutate(user, ['senior_accountant', 'admin'])
+  assertCanMutate(user, ['senior_accountant', 'intern', 'admin'])
   const update = buildConversationUpdate(patch, new Date())
   const db = createAdminSupabase()
   const { data: conv, error } = await db.from('conversations').select('id, client_id').eq('id', id).maybeSingle()

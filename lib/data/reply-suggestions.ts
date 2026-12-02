@@ -142,7 +142,7 @@ export async function saveReplySuggestion(
  * it does not exist. Does nothing before the table exists.
  */
 export async function recordReplySuggestion(user: AppUser, id: string, action: SuggestionAction, finalText: string | null): Promise<void> {
-  assertCanMutate(user, ['senior_accountant', 'admin', 'engineer'])
+  assertCanMutate(user, ['senior_accountant', 'intern', 'admin', 'engineer'])
   if (!(SUGGESTION_ACTIONS as readonly string[]).includes(action)) throw new Error('Unknown action.')
   const db = createAdminSupabase()
   const { data, error } = await db.from('reply_suggestions').select('id, client_id, draft').eq('id', id).maybeSingle()

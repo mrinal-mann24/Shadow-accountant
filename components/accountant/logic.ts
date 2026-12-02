@@ -241,10 +241,10 @@ export function formatAgo(iso: string | null | undefined, now: Date): string {
 
 // ---------------------------------------------------------------- Permissions (mirrors lib/data updateConversation)
 
-/** Senior accountants and admins may change tickets; engineers and anyone viewing as are read only. */
+/** Senior accountants, interns and admins may change tickets; engineers and anyone viewing as are read only. */
 export function canEditTickets(user: { role: string; viewingAs?: unknown }): boolean {
   if (user.viewingAs) return false
-  return user.role === 'senior_accountant' || user.role === 'admin'
+  return user.role === 'senior_accountant' || user.role === 'intern' || user.role === 'admin'
 }
 
 /** Why tickets are read only for this user, or null when they can change them. */

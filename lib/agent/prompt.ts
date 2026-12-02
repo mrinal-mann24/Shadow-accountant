@@ -25,7 +25,7 @@ function clientFacts(c: ScopedClient): string {
 export type PromptUser = {
   name: string;
   email: string;
-  role: "senior_accountant" | "admin" | "engineer";
+  role: "senior_accountant" | "intern" | "admin" | "engineer";
   /** Set while an Engineer uses "view as": scoped as that accountant, read-only. */
   viewingAs?: { name: string } | null;
 };
@@ -52,6 +52,7 @@ export function clockTime(now: Date, timeZone: string): string {
 
 const ROLE_LABELS: Record<PromptUser["role"], string> = {
   senior_accountant: "Senior Accountant",
+  intern: "Intern",
   admin: "Admin",
   engineer: "Engineer",
 };
@@ -73,6 +74,11 @@ export function userProfileText(u: PromptUser, clients: ScopedClient[]): string 
     lines.push(
       `- Access: only their own clients (${clientCount} client(s), listed below). They cannot see other accountants' clients.`,
       "- In Teams, Shadow sends them new tickets, reminders when a client is waiting, new client files and follow-ups for their clients.",
+    );
+  } else if (u.role === "intern") {
+    lines.push(
+      `- Access: only the clients assigned to them as an intern (${clientCount} client(s), listed below, including WhatsApp sub-groups). They cannot see other clients.`,
+      "- They work tickets and follow-ups for these clients in Shadow. Teams cards for interns are not switched on yet.",
     );
   } else {
     lines.push(

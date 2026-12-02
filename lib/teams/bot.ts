@@ -1,7 +1,7 @@
 // Shadow Teams bot: handles one Bot Framework activity (card clicks, commands, AI questions, install).
 // Every dependency is injected (see BotDeps) so this file has no I/O of its own and is fully unit tested.
 // The route (app/api/teams/messages) verifies the JWT first and builds the real deps.
-import type { AppUser } from '@/lib/auth/types'
+import { isAccountantRole, type AppUser } from '@/lib/auth/types'
 import { ForbiddenError, ViewAsReadOnlyError } from '@/lib/auth/roles'
 import type { FollowUpAction, FollowUpCardData, FollowUpView } from '@/lib/followups/types'
 import {
@@ -347,6 +347,9 @@ export function setupLine(user: AppUser): string {
   if (user.role === 'senior_accountant') {
     return "You are set up. I will send you new tickets, reminders, client files and follow-ups for your clients here. Ask me anything about them, or type help."
   }
+  if (user.role === 'intern') {
+    return 'You are set up. Ask me anything about your clients here, or type help. Work your tickets in Shadow.'
+  }
   return 'You are set up. I will send you escalations (clients waiting too long, repeat asks, missed promises) here. Ask me anything about any client, or type help.'
 }
 
@@ -446,7 +449,7 @@ async function handleCardAction(activity: Activity, deps: BotDeps): Promise<BotR
   if (who.kind === 'failed') return invokeMessage(LOOKUP_FAILED)
   const { user, email } = who
   // Older cards in an accountant's chat still show Start / Close / Not a ticket: refuse those clicks.
-  if (user.role === 'senior_accountant') return invokeMessage(USE_SHADOW)
+  if (isAccountantRole(user.role)) return invokeMessage(USE_SHADOW)
   const now = (deps.now ?? (() => new Date()))()
   const at = now.toISOString()
   const action = ACTION_DONE[data.action]
@@ -613,7 +616,7 @@ async function handleFollowUpAction(activity: Activity, deps: BotDeps): Promise<
   if (who.kind === 'failed') return invokeMessage(LOOKUP_FAILED)
   const { user } = who
   // Older follow-up cards in an accountant's chat still show Done / Not needed / Extend: refuse those clicks.
-  if (user.role === 'senior_accountant') return invokeMessage(USE_SHADOW)
+  if (isAccountantRole(user.role)) return invokeMessage(USE_SHADOW)
   const now = (deps.now ?? (() => new Date()))()
 
   let view: FollowUpView
@@ -762,14 +765,14 @@ async function handleMessage(activity: Activity, deps: BotDeps): Promise<BotRepl
  * checked again here (the AI tool checked them too); the click is the ordinary ticket Close with its own checks.
  */
 async function closeCardFor(deps: BotDeps, user: AppUser, ticketId: string): Promise<AdaptiveCard | string> {
-  if ((user.role !== 'senior_accountant' && user.role !== 'admin') || user.viewingAs) return REFUSAL
+  if ((!isAccountantRole(user.role) && user.role !== 'admin') || user.viewingAs) return REFUSAL
   const own = await deps.data.ticketForUser(user, ticketId)
   if (!own) return REFUSAL
   if (own.status === 'closed') return ALREADY_CLOSED
   const t = await deps.store.ticketForCard(ticketId)
   if (!t) return NOT_FOUND
   // Senior Accountants close it in Shadow: their card has only the Open in Shadow link.
-  return closeTicketCard(t, { siteUrl: deps.siteUrl, readOnly: user.role === 'senior_accountant' })
+  return closeTicketCard(t, { siteUrl: deps.siteUrl, readOnly: isAccountantRole(user.role) })
 }
 
 // ---------------------------------------------------------------- save card clicks

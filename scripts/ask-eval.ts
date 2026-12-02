@@ -14,7 +14,7 @@ import type { ToolSet } from 'ai'
 import { askShadowWith, defaultAskDeps, type AskDeps } from '@/lib/agent/ask'
 import { appUserByEmail } from '@/lib/teams/identity'
 
-type Case = { q: string; expect: string; roles?: ('senior_accountant' | 'admin' | 'engineer')[] }
+type Case = { q: string; expect: string; roles?: ('senior_accountant' | 'intern' | 'admin' | 'engineer')[] }
 
 export const ASK_EVAL_CASES: Case[] = [
   { q: 'Hey Shadow what is my role?', expect: 'States the role and access from the login, no tools needed.' },

@@ -66,15 +66,25 @@ export function findVaByEmail(vas: readonly VaRecord[], email: string): VaRecord
   return vas.find((v) => normaliseEmail(v.email) === target) ?? null
 }
 
+/** The intern entry matched by login email, with its clients already expanded to include sub-groups. */
+export type InternMatch = { name: string; clientIds: string[] }
+
 /**
  * Role resolution:
  * - a valid `app_metadata.role` wins;
  * - no role but the email matches a `vas` row: senior_accountant (the default role);
- * - no role and no `vas` match: null, meaning "not set up yet, no access".
+ * - no role, no `vas` match, but the email matches an intern in settings 'team_members': intern;
+ * - otherwise null, meaning "not set up yet, no access".
+ * An intern has no vaId: their scope is exactly `clientIds` (their own clients and sub-groups), never a whole
+ * accountant's book. An explicit `intern` role with no matching team_members entry sees no clients.
  */
-export function resolveAppUser(identity: AuthIdentity, va: VaRecord | null): AppUser | null {
-  const role = isRole(identity.appRole) ? identity.appRole : va ? 'senior_accountant' : null
+export function resolveAppUser(identity: AuthIdentity, va: VaRecord | null, intern: InternMatch | null = null): AppUser | null {
+  const role = isRole(identity.appRole) ? identity.appRole : va ? 'senior_accountant' : intern ? 'intern' : null
   if (!role) return null
+  if (role === 'intern') {
+    const name = identity.name?.trim() || intern?.name || identity.email
+    return { id: identity.id, email: identity.email, name, role, vaId: null, clientIds: [...(intern?.clientIds ?? [])] }
+  }
   const name = identity.name?.trim() || va?.va_name || identity.email
   return { id: identity.id, email: identity.email, name, role, vaId: va?.va_id ?? null }
 }

@@ -3,8 +3,9 @@ import 'server-only'
 import type { User } from '@supabase/supabase-js'
 import { createAdminSupabase } from '@/lib/supabase/admin'
 import { assertNotViewingAs, findVaByEmail, ForbiddenError, type VaRecord } from './roles'
-import { loadVas } from './session'
+import { loadInternList, loadVas } from './session'
 import { isRole, type AppUser, type Role } from './types'
+import { findInternByEmail, type InternRecord } from '@/lib/team/members'
 
 export type AppUserListItem = {
   id: string
@@ -25,10 +26,11 @@ function assertAdmin(admin: AppUser): void {
   if (admin.role !== 'admin') throw new ForbiddenError('Only admins can manage users.')
 }
 
-/** Pure mapping, exported for tests. */
-export function toListItem(u: User, vas: readonly VaRecord[]): AppUserListItem {
+/** Pure mapping, exported for tests. Interns (settings 'team_members') show as Intern when no role is set. */
+export function toListItem(u: User, vas: readonly VaRecord[], interns: readonly InternRecord[] = []): AppUserListItem {
   const email = u.email ?? ''
   const va = email ? findVaByEmail(vas, email) : null
+  const intern = email ? findInternByEmail(interns, email) : null
   const role = isRole(u.app_metadata?.role) ? (u.app_metadata.role as Role) : null
   const meta = u.user_metadata ?? {}
   const name = typeof meta.full_name === 'string' ? meta.full_name : typeof meta.name === 'string' ? meta.name : null
@@ -37,7 +39,7 @@ export function toListItem(u: User, vas: readonly VaRecord[]): AppUserListItem {
     email,
     name,
     role,
-    effectiveRole: role ?? (va ? 'senior_accountant' : null),
+    effectiveRole: role ?? (va ? 'senior_accountant' : intern ? 'intern' : null),
     vaId: va?.va_id ?? null,
     vaName: va?.va_name ?? null,
     createdAt: u.created_at,
@@ -56,8 +58,8 @@ export async function listAppUsers(admin: AppUser): Promise<AppUserListItem[]> {
     users.push(...data.users)
     if (data.users.length < 200) break
   }
-  const vas = await loadVas()
-  return users.map((u) => toListItem(u, vas)).sort((a, b) => a.email.localeCompare(b.email))
+  const [vas, interns] = await Promise.all([loadVas(), loadInternList()])
+  return users.map((u) => toListItem(u, vas, interns)).sort((a, b) => a.email.localeCompare(b.email))
 }
 
 /**

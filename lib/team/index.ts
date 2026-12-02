@@ -3,8 +3,10 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import { createAdminSupabase } from '@/lib/supabase/admin'
 import type { Database } from '@/lib/db/types'
 import { parseTeamNumbers } from './phone'
+import { parseInterns, TEAM_MEMBERS_SETTING_KEY, type InternRecord } from './members'
 
 export { normalizePhone, parseTeamNumbers, effectiveDirection, type Direction } from './phone'
+export { parseInterns, findInternByEmail, TEAM_MEMBERS_SETTING_KEY, type InternRecord } from './members'
 
 export const TEAM_NUMBERS_SETTING_KEY = 'team_whatsapp_numbers'
 
@@ -42,4 +44,27 @@ export async function getTeamNumbers(): Promise<Set<string>> {
 /** Test helper: forget the cached team numbers. */
 export function clearTeamNumbersCache(): void {
   memo = null
+}
+
+/** Interns from settings 'team_members' (empty when the row is missing or unreadable JSON). */
+export async function loadInterns(db: SupabaseClient<Database>): Promise<InternRecord[]> {
+  const { data, error } = await db.from('settings').select('value').eq('key', TEAM_MEMBERS_SETTING_KEY).maybeSingle()
+  if (error) throw new Error(`loadInterns: ${error.message}`)
+  return parseInterns(data?.value ?? null)
+}
+
+/**
+ * The clients themselves plus their sub-groups (clients whose parent_client_id is one of them), sorted. Ids that are
+ * not existing clients are dropped, so a stale entry in team_members grants nothing.
+ */
+export async function expandClientFamily(db: SupabaseClient<Database>, clientIds: readonly string[]): Promise<string[]> {
+  if (clientIds.length === 0) return []
+  const ids = [...clientIds]
+  const [own, subs] = await Promise.all([
+    db.from('clients').select('client_id').in('client_id', ids),
+    db.from('clients').select('client_id').in('parent_client_id', ids),
+  ])
+  if (own.error) throw new Error(`expandClientFamily: ${own.error.message}`)
+  if (subs.error) throw new Error(`expandClientFamily: sub-groups: ${subs.error.message}`)
+  return [...new Set([...(own.data ?? []), ...(subs.data ?? [])].map((r) => r.client_id))].sort()
 }

@@ -14,9 +14,11 @@ import {
   isTrustedSessionUser,
   resolveAppUser,
   type AuthIdentity,
+  type InternMatch,
   type VaRecord,
 } from './roles'
 import type { AppUser, Role } from './types'
+import { expandClientFamily, findInternByEmail, loadInterns, type InternRecord } from '@/lib/team'
 
 export { canSeeAllClients, assertNotViewingAs, ForbiddenError, ViewAsReadOnlyError } from './roles'
 
@@ -33,6 +35,34 @@ export const loadVas = cache(async (): Promise<VaRecord[]> => {
   if (error) throw new Error(`Could not load accountants: ${error.message}`)
   return data ?? []
 })
+
+/**
+ * Interns from settings 'team_members' (small JSON). Service role, per request. A failed read gives no interns
+ * (they see "not set up" until the next request) instead of breaking sign-in for everyone else.
+ */
+export const loadInternList = cache(async (): Promise<InternRecord[]> => {
+  try {
+    return await loadInterns(createAdminSupabase())
+  } catch (e) {
+    console.error('loadInternList:', e instanceof Error ? e.message : e)
+    return []
+  }
+})
+
+/**
+ * The intern for this email with their clients and sub-groups, or null when the email is not an intern. A failed
+ * client read gives the intern no clients for this request (never more) instead of an error page.
+ */
+export async function internMatch(interns: readonly InternRecord[], email: string): Promise<InternMatch | null> {
+  const intern = findInternByEmail(interns, email)
+  if (!intern) return null
+  try {
+    return { name: intern.name, clientIds: await expandClientFamily(createAdminSupabase(), intern.clientIds) }
+  } catch (e) {
+    console.error('internMatch:', e instanceof Error ? e.message : e)
+    return { name: intern.name, clientIds: [] }
+  }
+}
 
 async function getIdentity(): Promise<AuthIdentity | 'no_email' | { untrusted: string } | null> {
   const supabase = await createServerSupabase()
@@ -67,8 +97,10 @@ export const getAuthState = cache(async (): Promise<AuthState> => {
   if (identity === 'no_email') return { status: 'no_access', email: '' }
   if ('untrusted' in identity) return { status: 'no_access', email: identity.untrusted }
 
-  const vas = await loadVas()
-  const signedInUser = resolveAppUser(identity, findVaByEmail(vas, identity.email))
+  const [vas, interns] = await Promise.all([loadVas(), loadInternList()])
+  const va = findVaByEmail(vas, identity.email)
+  const intern = await internMatch(interns, identity.email)
+  const signedInUser = resolveAppUser(identity, va, intern)
   if (!signedInUser) return { status: 'no_access', email: identity.email }
 
   let user = signedInUser

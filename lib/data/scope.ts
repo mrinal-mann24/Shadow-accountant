@@ -7,13 +7,31 @@ import { fetchAll } from './paginate'
 
 export type Db = SupabaseClient<Database>
 
-/** all: every client. Otherwise only clients with clients.va_id = vaId (none when vaId is null). */
-export type Scope = { all: true } | { all: false; vaId: string | null }
+/**
+ * all: every client. Otherwise:
+ * - clientIds set (interns): exactly those clients, nothing else, whatever their va_id;
+ * - clientIds null (senior accountants, view as): clients with clients.va_id = vaId (none when vaId is null).
+ */
+export type Scope = { all: true } | { all: false; vaId: string | null; clientIds: string[] | null }
 
 export function scopeOf(user: AppUser): Scope {
-  if (user.viewingAs) return { all: false, vaId: user.viewingAs.vaId }
+  if (user.viewingAs) return { all: false, vaId: user.viewingAs.vaId, clientIds: null }
   if (canSeeAllClients(user)) return { all: true }
-  return { all: false, vaId: user.vaId }
+  if (user.role === 'intern') return { all: false, vaId: null, clientIds: [...(user.clientIds ?? [])] }
+  return { all: false, vaId: user.vaId, clientIds: null }
+}
+
+/** True when a limited scope can see no client at all (no accountant id and no client list). */
+export function scopeIsEmpty(scope: Scope): boolean {
+  if (scope.all) return false
+  return scope.clientIds ? scope.clientIds.length === 0 : !scope.vaId
+}
+
+/** True when the client row is inside the scope. */
+export function inScope(scope: Scope, client: { client_id: string; va_id: string | null }): boolean {
+  if (scope.all) return true
+  if (scope.clientIds) return scope.clientIds.includes(client.client_id)
+  return !!scope.vaId && client.va_id === scope.vaId
 }
 
 /** Throws ForbiddenError unless the user (not viewing as someone) has one of the roles. */
@@ -31,6 +49,7 @@ export function assertCanMutate(user: AppUser, roles: Role[]): void {
 export async function scopedClientIds(db: Db, user: AppUser): Promise<string[] | null> {
   const scope = scopeOf(user)
   if (scope.all) return null
+  if (scope.clientIds) return [...scope.clientIds].sort()
   if (!scope.vaId) return []
   const vaId = scope.vaId
   const rows = await fetchAll('scopedClientIds', (from, to) =>
@@ -48,12 +67,12 @@ export function isInvalidInput(error: { code?: string } | null): boolean {
 export async function canAccessClient(db: Db, user: AppUser, clientId: string): Promise<boolean> {
   if (!clientId) return false
   const scope = scopeOf(user)
-  if (!scope.all && !scope.vaId) return false
+  if (scopeIsEmpty(scope)) return false
   const { data, error } = await db.from('clients').select('client_id, va_id').eq('client_id', clientId).maybeSingle()
   if (error) {
     if (isInvalidInput(error)) return false
     throw new Error(`canAccessClient: ${error.message}`)
   }
   if (!data) return false
-  return scope.all || data.va_id === scope.vaId
+  return inScope(scope, data)
 }

@@ -4,7 +4,7 @@ import { createAdminSupabase } from '@/lib/supabase/admin'
 import type { Row } from '@/lib/db/types'
 import { chunk, fetchAll } from './paginate'
 import { isActiveClient, matchesStatusFilter, type ClientStatusFilter } from './client-status'
-import { assertCanMutate, canAccessClient, isInvalidInput, scopeOf, type Db } from './scope'
+import { assertCanMutate, canAccessClient, inScope, isInvalidInput, scopeIsEmpty, scopeOf, type Db } from './scope'
 import type { ClientDetail, ClientListItem, ContactItem, VaItem } from './types'
 
 const CLIENT_COLS =
@@ -184,13 +184,16 @@ export async function listClients(
   f: { search?: string; vaId?: string; status?: ClientStatusFilter } = {},
 ): Promise<ClientListItem[]> {
   const scope = scopeOf(user)
-  if (!scope.all && !scope.vaId) return []
+  if (scopeIsEmpty(scope)) return []
   if (!scope.all && f.vaId && f.vaId !== scope.vaId) return []
   const vaFilter = scope.all ? f.vaId : scope.vaId
+  // Interns: exactly their client list (their clients and sub-groups), whatever the accountant on each.
+  const idFilter = scope.all ? null : scope.clientIds
   const db = createAdminSupabase()
   const rows = await fetchAll('listClients', (from, to) => {
     let q = db.from('clients').select(CLIENT_COLS)
-    if (vaFilter) q = q.eq('va_id', vaFilter)
+    if (idFilter) q = q.in('client_id', idFilter)
+    else if (vaFilter) q = q.eq('va_id', vaFilter)
     return q.order('client_name').order('client_id').range(from, to)
   })
   const statusFilter = f.status ?? 'active'
@@ -221,14 +224,14 @@ export async function parentFolderName(user: AppUser, clientId: string): Promise
 /** One client with profile, score, contacts and accountant name; null when missing or out of scope. */
 export async function getClient(user: AppUser, clientId: string): Promise<ClientDetail | null> {
   const scope = scopeOf(user)
-  if (!clientId || (!scope.all && !scope.vaId)) return null
+  if (!clientId || scopeIsEmpty(scope)) return null
   const db = createAdminSupabase()
   const { data: c, error } = await db.from('clients').select(CLIENT_DETAIL_COLS).eq('client_id', clientId).maybeSingle()
   if (error) {
     if (isInvalidInput(error)) return null
     throw new Error(`getClient: ${error.message}`)
   }
-  if (!c || (!scope.all && c.va_id !== scope.vaId)) return null
+  if (!c || !inScope(scope, c)) return null
 
   const [vaNames, scores, tickets, contactsRes] = await Promise.all([
     loadVaNames(db),
