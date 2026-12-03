@@ -1,0 +1,179 @@
+import { describe, expect, it } from 'vitest'
+import {
+  addOfficeMinutes,
+  emptyNudgeLedger,
+  isSensitiveItem,
+  itemWords,
+  MAX_ITEMS_PER_NUDGE,
+  mentionsItem,
+  planNudges,
+  type NudgeItem,
+  type NudgeLedger,
+  type SentNudge,
+} from './nudge-plan'
+import type { TouchMessage } from './types'
+
+const A = '11111111-1111-4111-8111-111111111111'
+const B = '22222222-2222-4222-8222-222222222222'
+// IST wall time as an instant. Dec 2026: Mon 30 Nov, Tue 1, Wed 2, Thu 3, Fri 4, Sat 5, Sun 6, Mon 7.
+const ist = (ymd: string, hm: string): number => Date.parse(`${ymd}T${hm}:00+05:30`)
+const isoIst = (ymd: string, hm: string): string => new Date(ist(ymd, hm)).toISOString()
+
+const NOW = ist('2026-12-03', '11:30') // Thursday, office hours
+const START = isoIst('2026-12-01', '00:00')
+
+function item(id: string, askedAt: string, text = `Bank statement November 2026 ${id}`, clientId = A): NudgeItem {
+  return { followUpId: id, clientId, item: text, askedAt }
+}
+
+function msg(id: string, at: string, from: TouchMessage['from'], body = 'hello', clientId = A): TouchMessage {
+  return { id, clientId, at, body, messageType: 'chat', from }
+}
+
+function nudge(at: string, n = 1, status: SentNudge['status'] = 'shadow'): SentNudge {
+  return { at, n, mode: 'shadow', status, text: 'reminder' }
+}
+
+function ledger(entries: Record<string, { clientId?: string; nudges: SentNudge[]; escalation?: SentNudge }>): NudgeLedger {
+  const l = emptyNudgeLedger()
+  for (const [id, e] of Object.entries(entries)) {
+    l.items[id] = { clientId: e.clientId ?? A, nudges: e.nudges }
+    if (e.escalation) l.items[id].escalation = e.escalation
+  }
+  return l
+}
+
+function plan(o: { items: NudgeItem[]; messages?: TouchMessage[]; ledger?: NudgeLedger; now?: number; startAt?: string }) {
+  return planNudges({
+    now: new Date(o.now ?? NOW),
+    startAt: o.startAt ?? START,
+    items: o.items,
+    messages: o.messages ?? [],
+    ledger: o.ledger ?? emptyNudgeLedger(),
+  })
+}
+
+const reasons = (p: ReturnType<typeof plan>) => Object.fromEntries(p.skipped.map((s) => [s.followUpId, s.reason]))
+
+describe('addOfficeMinutes', () => {
+  it('counts only Monday to Friday, 09:30 to 18:30 IST', () => {
+    expect(addOfficeMinutes(ist('2026-12-03', '10:00'), 60)).toBe(ist('2026-12-03', '11:00'))
+    expect(addOfficeMinutes(ist('2026-12-03', '18:00'), 60)).toBe(ist('2026-12-04', '10:00')) // Thu 30 min + Fri 30 min
+    expect(addOfficeMinutes(ist('2026-12-04', '18:00'), 60)).toBe(ist('2026-12-07', '10:00')) // Fri -> Mon
+    expect(addOfficeMinutes(ist('2026-12-03', '08:00'), 60)).toBe(ist('2026-12-03', '10:30')) // before open
+    expect(addOfficeMinutes(ist('2026-12-05', '11:00'), 60)).toBe(ist('2026-12-07', '10:30')) // Saturday
+    expect(addOfficeMinutes(ist('2026-12-03', '20:00'), 0)).toBe(ist('2026-12-04', '09:30'))
+  })
+})
+
+describe('items', () => {
+  it('treats logins, passwords, payments and identity documents as sensitive', () => {
+    for (const s of ['GST portal login', 'Zomato password', 'OTP for bank', 'Payment proof', 'Fresh Aadhaar card picture', 'KYC documents']) {
+      expect(isSensitiveItem(s), s).toBe(true)
+    }
+    for (const s of ['Bank statement November 2026', 'Purchase invoices', 'Salary register Ankur October 2026', 'Expense register']) {
+      expect(isSensitiveItem(s), s).toBe(false)
+    }
+  })
+
+  it('matches a team chase on the item words', () => {
+    expect(itemWords('All purchase invoices uploaded to Drive')).toEqual(['purchase', 'invoice'])
+    expect(mentionsItem('Hi, any update on the purchase invoices?', 'Purchase invoices for the month')).toBe(true)
+    expect(mentionsItem('Hi, please share the bank statement', 'Purchase invoices for the month')).toBe(false)
+    expect(mentionsItem('Need the register', 'Register')).toBe(true)
+  })
+})
+
+describe('planNudges', () => {
+  it('nudges 1 office hour after the ask when the client has not replied', () => {
+    const p = plan({ items: [item('f1', isoIst('2026-12-03', '10:00'))] })
+    expect(p.planned).toEqual([{ clientId: A, items: [{ followUpId: 'f1', item: 'Bank statement November 2026 f1', n: 1 }], since: isoIst('2026-12-03', '10:00') }])
+    expect(p.escalate).toEqual([])
+  })
+
+  it('waits until the hour is up', () => {
+    const p = plan({ items: [item('f1', isoIst('2026-12-03', '10:45'))] })
+    expect(p.planned).toEqual([])
+    expect(reasons(p)).toEqual({ f1: 'not due yet' })
+  })
+
+  it('any client message after the ask stops the nudge; our own automatic messages do not', () => {
+    const asked = isoIst('2026-12-03', '10:00')
+    expect(reasons(plan({ items: [item('f1', asked)], messages: [msg('m1', isoIst('2026-12-03', '10:20'), 'client')] }))).toEqual({ f1: 'client replied' })
+    expect(plan({ items: [item('f1', asked)], messages: [msg('m1', isoIst('2026-12-03', '10:20'), 'touch')] }).planned).toHaveLength(1)
+    // A client message before the ask does not count.
+    expect(plan({ items: [item('f1', asked)], messages: [msg('m1', isoIst('2026-12-03', '09:50'), 'client')] }).planned).toHaveLength(1)
+  })
+
+  it('a team chase of the item restarts the hour', () => {
+    const p = plan({
+      items: [item('f1', isoIst('2026-12-03', '09:30'), 'Purchase invoices for November')],
+      messages: [msg('m1', isoIst('2026-12-03', '11:00'), 'team', 'Hi, any update on the purchase invoices?')],
+    })
+    expect(reasons(p)).toEqual({ f1: 'team chased it' })
+  })
+
+  it('skips sensitive items, asks before the start and old asks', () => {
+    const p = plan({
+      items: [
+        item('s1', isoIst('2026-12-03', '09:30'), 'GST portal login and password'),
+        item('o1', isoIst('2026-11-30', '10:00')),
+        item('b1', 'not a time'),
+      ],
+    })
+    expect(reasons(p)).toEqual({ s1: 'sensitive item', o1: 'asked before nudges started', b1: 'bad time' })
+    const old = plan({ items: [item('x1', isoIst('2026-11-20', '10:00'))], startAt: isoIst('2026-11-01', '00:00') })
+    expect(reasons(old)).toEqual({ x1: 'too old' })
+  })
+
+  it('only in office hours, once a day per group, at most 3 items, oldest first', () => {
+    const asked = (hm: string) => isoIst('2026-12-03', hm)
+    const items = [item('f4', asked('10:15')), item('f1', asked('09:30')), item('f3', asked('10:05')), item('f2', asked('10:00'))]
+    expect(reasons(plan({ items, now: ist('2026-12-03', '19:00') }))).toEqual({ f1: 'after hours', f2: 'after hours', f3: 'after hours', f4: 'after hours' })
+
+    const p = plan({ items })
+    expect(p.planned).toHaveLength(1)
+    expect(p.planned[0].items.map((x) => x.followUpId)).toEqual(['f1', 'f2', 'f3'])
+    expect(p.planned[0].items).toHaveLength(MAX_ITEMS_PER_NUDGE)
+    expect(p.planned[0].since).toBe(asked('10:05'))
+    expect(reasons(p)).toEqual({ f4: 'item limit, next day' })
+
+    const today = ledger({ other: { nudges: [nudge(isoIst('2026-12-03', '10:00'))] } })
+    expect(reasons(plan({ items: [item('f1', asked('09:30'))], ledger: today }))).toEqual({ f1: 'already nudged today' })
+  })
+
+  it('plans one message per client group', () => {
+    const asked = isoIst('2026-12-03', '10:00')
+    const p = plan({ items: [item('a1', asked), item('b1', asked, 'Sales register', B)] })
+    expect(p.planned.map((x) => x.clientId).sort()).toEqual([A, B].sort())
+  })
+
+  it('the second nudge comes 1 office hour after the first, on another day', () => {
+    const asked = isoIst('2026-12-01', '10:00')
+    const p = plan({ items: [item('f1', asked)], ledger: ledger({ f1: { nudges: [nudge(isoIst('2026-12-02', '15:00'))] } }) })
+    expect(p.planned[0].items[0].n).toBe(2)
+    expect(p.planned[0].since).toBe(isoIst('2026-12-02', '15:00'))
+  })
+
+  it('after 2 nudges and no reply, escalates once, at any hour', () => {
+    const asked = isoIst('2026-12-01', '10:00')
+    const two = [nudge(isoIst('2026-12-01', '11:00'), 1), nudge(isoIst('2026-12-02', '11:00'), 2)]
+    const p = plan({ items: [item('f1', asked)], ledger: ledger({ f1: { nudges: two } }), now: ist('2026-12-03', '20:00') })
+    expect(p.escalate).toEqual([{ followUpId: 'f1', clientId: A, item: 'Bank statement November 2026 f1' }])
+    expect(p.planned).toEqual([])
+
+    const waiting = ledger({ f1: { nudges: [nudge(isoIst('2026-12-02', '11:00'), 1), nudge(isoIst('2026-12-03', '11:00'), 2)] } })
+    expect(reasons(plan({ items: [item('f1', asked)], ledger: waiting }))).toEqual({ f1: 'max nudges, waiting to escalate' })
+
+    const replied = plan({ items: [item('f1', asked)], ledger: ledger({ f1: { nudges: two } }), messages: [msg('m1', isoIst('2026-12-02', '12:00'), 'client')] })
+    expect(reasons(replied)).toEqual({ f1: 'client replied' })
+
+    const done = ledger({ f1: { nudges: two, escalation: nudge(isoIst('2026-12-02', '13:00'), 0) } })
+    expect(reasons(plan({ items: [item('f1', asked)], ledger: done }))).toEqual({ f1: 'already escalated' })
+  })
+
+  it('never puts item or message text in skip reasons', () => {
+    const p = plan({ items: [item('f1', isoIst('2026-12-03', '11:00'), 'Secret bank statement')], messages: [msg('m1', isoIst('2026-12-03', '11:10'), 'client', 'private words')] })
+    expect(JSON.stringify(p.skipped)).not.toMatch(/Secret|private/)
+  })
+})

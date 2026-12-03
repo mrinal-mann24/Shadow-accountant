@@ -103,6 +103,13 @@ confirmations, and nothing goes to the client.
 **Questions for the team.** Wait time (2 business days?), how many nudges (2?), questions and confirmations too or
 documents only, and whether the nudge should name the person.
 
+**Agreed and built (3 Dec 2026).** Documents only. Wait: 1 office hour (Mon to Fri, 9:30 to 18:30 IST) after our ask,
+our last nudge or the team's own chase of the item; any client message in the group after that stops it. 2 nudges per
+item, at most one message per group per day naming up to 3 items, then one Teams alert to the client's interns and
+senior. Fixed frame, the model words only the item (`lib/touches/nudge-text.ts`, `nudge-phrase.ts`). Job
+`/api/jobs/nudges` every 5 minutes, `NUDGES_MODE` off/shadow/live, ledger in settings `nudges_sent`, start time in
+settings `touches_enabled.nudgesFrom`. No schema change. Still open: the team approves the 2 frame texts.
+
 ## Order
 
 1. Part 3 (done, list above) and part 2 (alerts): small, no AI change.

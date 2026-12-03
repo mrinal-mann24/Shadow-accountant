@@ -105,11 +105,14 @@ export function parseEnabled(value: string | null | undefined): TouchesEnabled |
     return null
   }
   if (!isRecord(raw)) return null
-  const { clientIds, enabledAt } = raw
+  const { clientIds, enabledAt, nudgesFrom } = raw
   if (!Array.isArray(clientIds)) return null
   if (!clientIds.every((id): id is string => typeof id === 'string' && UUID.test(id))) return null
   if (!isValidTime(enabledAt)) return null
-  return { clientIds: [...new Set(clientIds)], enabledAt }
+  const out: TouchesEnabled = { clientIds: [...new Set(clientIds)], enabledAt }
+  // Optional and separate: a bad value only turns nudges off, never touches.
+  if (isValidTime(nudgesFrom)) out.nudgesFrom = nudgesFrom
+  return out
 }
 
 /**

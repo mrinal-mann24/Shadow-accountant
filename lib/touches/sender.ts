@@ -22,6 +22,8 @@ export type TouchSend = {
   text: string
   /** The client message it answers (raw). Only the shadow note shows it, masked. */
   clientText: string
+  /** The whole Teams note, when it is not a touch (nudges, escalation alerts). Replaces shadowNote(). Never sent to WhatsApp. */
+  shadowText?: string
 }
 
 export interface TouchSender {
@@ -157,7 +159,7 @@ export function teamsShadowSender(deps: TeamsShadowDeps = {}): TouchSender {
           r.lookupFailed ? 'teams: a Teams role lookup failed, no chat for the accountant' : 'teams: no Teams chat for the client\'s accountant',
         )
       }
-      const activity = { type: 'message' as const, text: shadowNote(t), textFormat: 'plain' as const }
+      const activity = { type: 'message' as const, text: t.shadowText ?? shadowNote(t), textFormat: 'plain' as const }
       const results = await Promise.allSettled(targets.map((x) => c.send(x.serviceUrl, x.id, activity)))
       // One delivered note is enough to record the trial touch; it only fails when nobody got it.
       const failed = results.find((x): x is PromiseRejectedResult => x.status === 'rejected')

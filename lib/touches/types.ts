@@ -75,4 +75,9 @@ export const TOUCHES_ENABLED_KEY = 'touches_enabled'
 export const TOUCHES_LEDGER_KEY = 'touches_sent'
 
 /** settings 'touches_enabled': the main-group client ids that get touches, and from when (no backfill before it). */
-export type TouchesEnabled = { clientIds: string[]; enabledAt: string }
+export type TouchesEnabled = {
+  clientIds: string[]
+  enabledAt: string
+  /** When client nudges start for the same groups (asks before it never get one). Missing or bad: nudges are off. */
+  nudgesFrom?: string
+}

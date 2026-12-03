@@ -1,5 +1,6 @@
 // The exact automatic messages (approved by the seniors and interns on 3 Dec 2026), office hours, and the check that
 // recognises our own automatic messages when they come back into client_messages through va-bot. Pure, client-safe.
+import { isNudgeText } from './nudge-text'
 import type { TouchKind, TouchLabel } from './types'
 
 /** Office-hours first touch, per message type. */
@@ -68,5 +69,6 @@ const ALL_TEXTS = new Set(
  */
 export function isAutoTouchText(body: string | null | undefined): boolean {
   if (!body) return false
-  return ALL_TEXTS.has(normalise(body))
+  // Client nudges (lib/touches/nudge-text.ts) are automatic too: a fixed frame around the item wording.
+  return ALL_TEXTS.has(normalise(body)) || isNudgeText(body)
 }
