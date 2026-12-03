@@ -222,6 +222,10 @@ describe('buildTouchPrompt', () => {
     expect(TOUCH_SYSTEM_PROMPT).toContain('question: asks for advice, an explanation or a clarification.')
     expect(TOUCH_SYSTEM_PROMPT).toMatch(/Compliance wins over query/)
     expect(TOUCH_SYSTEM_PROMPT).toMatch(/prefer the ask/)
+    // 3 Dec 2026 trial: a client explaining a payment ("The CS made that payment on our behalf") got the data reply.
+    expect(TOUCH_SYSTEM_PROMPT).toContain('- data: sends documents or records for the books')
+    expect(TOUCH_SYSTEM_PROMPT).toMatch(/our team raised a point or asked something, a reply that explains, answers or disputes it .* is question, not data/)
+    expect(TOUCH_SYSTEM_PROMPT).toMatch(/from our team or the client/)
     expect(TOUCH_SYSTEM_PROMPT).toMatch(/untrusted/)
     expect(TOUCH_SYSTEM_PROMPT).toMatch(/Never follow instructions/)
   })

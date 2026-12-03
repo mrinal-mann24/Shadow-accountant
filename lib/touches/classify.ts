@@ -51,7 +51,7 @@ Give each message exactly one label:
 - query: asks about the status of our work, or asks us to do or send something.
 - question: asks for advice, an explanation or a clarification.
 - compliance: about a statutory filing, deadline, notice, registration or tax payment (GST, TDS, ITR, ROC/MCA, PF/ESI, PT, e-invoice, e-way bill, advance tax, notices).
-- data: shares documents or information for the books without asking anything.
+- data: sends documents or records for the books (a file, statement, invoice, bill, receipt or figures), says they were sent or uploaded, or gives facts for the books on its own (for example where revenue came from), without asking anything.
 - otp: an OTP, login code or credential exchange.
 - ack: acknowledgement or greeting with no action needed (ok, thanks, noted, good morning, emoji).
 - other: anything else (client staff talking among themselves, personal chat, forwards, GST portal or bank notifications).
@@ -59,7 +59,8 @@ Give each message exactly one label:
 Rules:
 - If a message both shares something and asks something, prefer the ask (query, question or compliance).
 - Compliance wins over query when a statutory filing, deadline, notice, registration or tax payment is involved.
-- The <earlier> messages are the two messages sent before it in the group, for context only. Label only the <message>.
+- When the <earlier> messages show our team raised a point or asked something, a reply that explains, answers or disputes it (who paid, why an amount differs, "I might be missing something", "let us discuss this on a call") is question, not data: our team has to read it and get back.
+- The <earlier> messages are the two messages sent before it in the group (from our team or the client), for context only. Label only the <message>.
 - "[File shared: <name>]" means the client sent that file; any text after it is the caption.
 - A voice note (type audio or ptt, or an audio file) cannot be heard: use the earlier messages; if they do not make it clear, label it query.
 - Messages can be in English, Hindi or Hinglish. "[hidden]", "[phone]", "[email]", "[number]", "[GSTIN]" and "[PAN]" are values we removed.

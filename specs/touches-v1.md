@@ -60,6 +60,8 @@ forwarded GST portal or bank notification ("filed successfully", "ARN", "Dear Ta
 alerts) = other. Everything else: one model call per batch (OPENROUTER_MODEL_A, temperature 0) with the 2 earlier
 messages as context, text masked with `lib/ai/redact` first, message text fenced and treated as untrusted data.
 Model failure: the message stays unlabelled and gets no touch this run (retried next run while young enough).
+3 Dec 2026 (trial): a client reply that explains, answers or disputes a point our team raised ("The CS made that
+payment on our behalf") is question, not data, so it does not get the "we will update it in the books" reply.
 Eval before switching on: `scripts/touches-eval.ts`, cases from the team-approved review sheet (local file in
 `exports/`, never committed). Target: no "No" example gets a touch; at least 90% agreement on the rest.
 
