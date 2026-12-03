@@ -4,6 +4,7 @@ import type { Database } from '@/lib/db/types'
 import { isActiveClient } from '@/lib/data/client-status'
 import { closedByMap } from '@/lib/data/conversations'
 import type { ClosedBy } from '@/lib/data/types'
+import { isAutoTouchText } from '@/lib/touches/templates'
 import type { TicketForCard } from './types'
 
 // Read-only queries for the teams-notify job (service role). Every query is scoped to the pilot client ids
@@ -42,6 +43,7 @@ export interface NotifyReads {
    * client message that the council linked to this ticket, or that the council has not read yet (it runs every 15
    * minutes, reminders every 5). A team message the council put on another ticket or judged not a reply (no_action)
    * does not count: the council reads the conversation, so "hello sir" a day later is not taken as an answer.
+   * Our automatic touches (first touch, holding reply) are not an answer either: reminders and escalations go on.
    */
   repliedTickets(tickets: WaitingRef[]): Promise<Set<string>>
   /**
@@ -68,6 +70,11 @@ export type ClosedTicketCard = {
 const TICKET_COLUMNS =
   'id, client_id, status, opened_at, created_at, last_message_at, last_message_direction, va_id, sla_breached, title, summary, tag'
 export const MAX_ROWS = 500
+/**
+ * Team messages read per waiting ticket when looking for a human reply. At most two automatic touches go out per
+ * ask, so a real reply is always within this many rows.
+ */
+export const REPLY_SCAN_ROWS = 20
 
 /** The warning line for a query that hit MAX_ROWS. */
 export function rowLimitWarning(what: string): string {
@@ -190,14 +197,15 @@ export function supabaseNotifyReads(db: SupabaseClient<Database>): NotifyReads {
         tickets.map(async (t) => {
           const { data, error } = await db
             .from('client_messages')
-            .select('message_id')
+            .select('message_id, body')
             .eq('client_id', t.clientId)
             .eq('direction', 'outgoing')
             .gt('message_timestamp', t.lastMessageAt)
             .or(`processed_at.is.null,conversation_id.eq.${t.id}`)
-            .limit(1)
+            .order('message_timestamp', { ascending: true })
+            .limit(REPLY_SCAN_ROWS)
           fail('team replies', error)
-          return (data?.length ?? 0) > 0 ? t.id : null
+          return (data ?? []).some((m) => !isAutoTouchText(m.body)) ? t.id : null
         }),
       )
       return new Set(replied.filter((id): id is string => id !== null))

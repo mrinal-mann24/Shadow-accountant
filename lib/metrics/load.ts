@@ -2,7 +2,22 @@ import 'server-only'
 import { createAdminSupabase } from '@/lib/supabase/admin'
 import { fetchAll } from '@/lib/data/paginate'
 import { effectiveDirection, getTeamNumbers } from '@/lib/team'
+import { isAutoTouchText } from '@/lib/touches/templates'
 import type { MetricMessage } from './index'
+
+type MetricRow = { message_timestamp: string; direction: string | null; sender_phone: string | null; body: string | null }
+
+/**
+ * Rows to metric messages with the effective direction. Our automatic touches (team side, exact template text) are
+ * dropped: they are not a reply, so they must not count as a first reply, a team message or a reply lag.
+ */
+export function toMetricMessages(rows: MetricRow[], team: Set<string>): MetricMessage[] {
+  return rows.flatMap((r) => {
+    const direction = effectiveDirection(r, team)
+    if (direction === 'outgoing' && isAutoTouchText(r.body)) return []
+    return [{ at: new Date(r.message_timestamp), direction, body: r.body ?? '' }]
+  })
+}
 
 /**
  * Messages for one client over the last `windowDays`, oldest first, with the effective direction.
@@ -24,9 +39,5 @@ export async function loadClientMessagesForMetrics(clientId: string, windowDays:
         .range(from, to),
     ),
   ])
-  return rows.map((r) => ({
-    at: new Date(r.message_timestamp),
-    direction: effectiveDirection(r, team),
-    body: r.body ?? '',
-  }))
+  return toMetricMessages(rows, team)
 }

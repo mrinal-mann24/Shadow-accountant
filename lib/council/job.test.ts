@@ -4,6 +4,7 @@ import { CANDIDATE_PAGE, MAX_CANDIDATE_PAGES, parseCouncilLimit, parseCouncilSta
 import type { CouncilStore, DirectionFields, LogRow, PendingMessage, SlaCandidate, StoredConversation, StoredVerdict } from './store'
 import type { Vote } from './types'
 import type { VoteFn } from './vote'
+import { FIRST_TOUCH_OFFICE } from '@/lib/touches/templates'
 
 const NOW = new Date('2026-11-16T12:00:00Z')
 const TEAM = new Set(['9876543210'])
@@ -575,5 +576,80 @@ describe('following messages', () => {
     expect(first).not.toContain('much later line')
     // The last message has nothing after it from the same person within 2 minutes: no section.
     expect(prompts[prompts.length - 1]).not.toContain('FOLLOWING MESSAGES')
+  })
+})
+
+describe('automatic touches (specs/touches-v1.md)', () => {
+  const TOUCH = FIRST_TOUCH_OFFICE.question
+  // Our touch comes back through va-bot from the senior's office number: a team number, stored outgoing.
+  const touchMsg = (id: string, at: string) =>
+    msg(id, at, TOUCH, { direction: 'outgoing', sender_phone: '+91 98765 43210', sender_name: 'Office' })
+
+  it('never votes on an automatic touch: marks it processed with no verdict and no ticket change', async () => {
+    const { store, writes } = fakeStore({
+      messages: [msg('q', '2026-11-16T09:00:00Z', 'Can you share the GST working?'), touchMsg('t', '2026-11-16T09:05:00Z')],
+    })
+    const prompts: string[] = []
+    const v: VoteFn & { calls: string[] } = Object.assign(
+      async (which: 'A' | 'B', prompt: string) => {
+        v.calls.push(which)
+        prompts.push(prompt)
+        return { vote: vote('new'), model: which, latencyMs: 1 }
+      },
+      { calls: [] as string[] },
+    )
+    const res = await runCouncilJob({ write: true, limit: 25 }, deps(store, v))
+    expect(res.errors).toEqual([])
+    expect(v.calls).toEqual(['A', 'B']) // the client message only
+    expect(prompts.every((p) => !p.includes('We are checking this'))).toBe(true)
+    expect(writes.verdicts.map((x) => x.message_id)).toEqual(['q'])
+    expect(writes.created).toHaveLength(1)
+    expect(writes.created[0]).toMatchObject({ opened_by: 'incoming', last_message_direction: 'incoming' })
+    expect(writes.updated).toEqual([])
+    expect(writes.marked).toContainEqual(['t', null])
+    expect(res.processed).toBe(1)
+    expect((res.details as { autoTouches: string[] }).autoTouches).toEqual(['t'])
+  })
+
+  it('a dry run lists the touch apart and would not vote on it', async () => {
+    const { store, writes } = fakeStore({
+      messages: [msg('q', '2026-11-16T09:00:00Z', 'Please send TDS challan'), touchMsg('t', '2026-11-16T09:05:00Z')],
+    })
+    const res = await runCouncilJob({ write: false, limit: 25 }, deps(store, voter(vote('new'), vote('new'))))
+    const d = res.details as { wouldVote: { message_id: string }[]; autoTouches: string[] }
+    expect(d.wouldVote.map((m) => m.message_id)).toEqual(['q'])
+    expect(d.autoTouches).toEqual(['t'])
+    expect(writes.marked).toEqual([])
+  })
+
+  it('leaves automatic touches out of the context of the next client message', async () => {
+    const { store, writes } = fakeStore({
+      messages: [touchMsg('t', '2026-11-16T09:05:00Z'), msg('q2', '2026-11-16T09:10:00Z', 'Also the TDS challan please')],
+    })
+    const prompts: string[] = []
+    const v: VoteFn = async (which, prompt) => {
+      prompts.push(prompt)
+      return { vote: vote('no_action'), model: which, latencyMs: 1 }
+    }
+    await runCouncilJob({ write: true, limit: 25 }, deps(store, v))
+    expect(prompts).toHaveLength(2)
+    expect(prompts.every((p) => !p.includes('We are checking this'))).toBe(true)
+    expect(writes.verdicts.map((x) => x.message_id)).toEqual(['q2'])
+  })
+
+  it('an automatic touch is not a team reply for SLA: the ticket is still flagged', async () => {
+    const { store, writes } = fakeStore({
+      messages: [],
+      sla: [sla('touched', '2026-11-16T08:00:00Z'), sla('answered', '2026-11-16T07:00:00Z')],
+      between: (_c, after) =>
+        after === '2026-11-16T08:00:00Z'
+          ? [{ direction: 'outgoing', sender_phone: '+91 98765 43210', body: TOUCH }]
+          : [
+              { direction: 'outgoing', sender_phone: '+91 98765 43210', body: TOUCH },
+              { direction: 'outgoing', sender_phone: '+91 98765 43210', body: 'Filed, ARN shared above' },
+            ],
+    })
+    await runCouncilJob({ write: true, limit: 25 }, deps(store, vi.fn()))
+    expect(writes.slaMarked).toEqual(['touched'])
   })
 })

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { MessageItem } from '@/lib/data/types'
+import { FIRST_TOUCH_OFFICE } from '@/lib/touches/templates'
 import { correctionsBlock, maskNumbers } from './chat-text'
 import { buildSuggestPrompt, DRAFT_PROMPTS, SUGGEST_PROMPT_VERSION } from './suggest-prompt'
 import {
@@ -72,6 +73,15 @@ describe('qaPairs', () => {
       msg('8', '2026-11-22T08:00:00Z', 'outgoing', 'Paid today'),
     ])
     expect(pairs.map((p) => p.question[0].id)).toEqual(['1'])
+  })
+  it('leaves our automatic touches out: the real team reply is the example', () => {
+    const pairs = qaPairs([
+      msg('1', '2026-11-20T05:00:00Z', 'incoming', 'Please share the GST working for October'),
+      msg('2', '2026-11-20T05:05:00Z', 'outgoing', FIRST_TOUCH_OFFICE.query),
+      msg('3', '2026-11-20T05:30:00Z', 'outgoing', 'Sure sir, sharing by 5 pm'),
+    ])
+    expect(pairs).toHaveLength(1)
+    expect(pairs[0].reply.map((m) => m.id)).toEqual(['3'])
   })
 })
 

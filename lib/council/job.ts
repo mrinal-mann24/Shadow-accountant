@@ -4,6 +4,7 @@ import { createAdminSupabase } from '@/lib/supabase/admin'
 import { maskCredentials, maskTaxIds } from '@/lib/ai/redact'
 import { DEFAULT_SLA_MINUTES } from '@/lib/scoring'
 import { effectiveDirection, getTeamNumbers } from '@/lib/team'
+import { isAutoTouchText } from '@/lib/touches/templates'
 import type { Insert, Update } from '@/lib/db/types'
 import { combineVotes, validateVote } from './decide'
 import { buildCouncilPrompt } from './prompt'
@@ -84,6 +85,14 @@ function toContextMessage(m: PendingMessage, team: Set<string>): ContextMessage 
   }
 }
 
+/**
+ * A human team reply: outgoing by the effective direction and not one of our own automatic touches (sent from the
+ * senior's office number, so va-bot stores them as team messages). See specs/touches-v1.md.
+ */
+function isTeamReply(m: { direction: string | null; sender_phone: string | null; body?: string | null }, team: Set<string>): boolean {
+  return effectiveDirection(m, team) === 'outgoing' && !isAutoTouchText(m.body)
+}
+
 function later(a: string, b: string): string {
   return new Date(a).getTime() >= new Date(b).getTime() ? a : b
 }
@@ -130,6 +139,8 @@ export async function runCouncilJob(
   //    dead messages at the head of the queue can never starve the batch. No writes in this step.
   const todo: PendingMessage[] = []
   const unfinished: { m: PendingMessage; verdict: StoredVerdict }[] = []
+  // Our own automatic touches coming back through va-bot: never voted on, never change a ticket.
+  const autoTouches: PendingMessage[] = []
   const logs = new Map<string, LogRow>()
   const seen = new Set<string>()
   let dead = 0
@@ -145,6 +156,11 @@ export async function runCouncilJob(
     for (const [id, l] of pageLogs) logs.set(id, l)
     for (const m of fresh) {
       if (todo.length >= o.limit) break
+      if (isAutoTouchText(m.body)) {
+        autoTouches.push(m)
+        skipped.push({ message_id: m.message_id, reason: 'automatic touch, not voted on' })
+        continue
+      }
       const verdict = verdicts.get(m.message_id)
       if (verdict) {
         skipped.push({ message_id: m.message_id, reason: 'already has a verdict' })
@@ -189,6 +205,19 @@ export async function runCouncilJob(
         result.errors.push(`${m.message_id}: ${errorText(e)}`)
       }
     }
+    // Automatic touches: mark processed with no ticket and no verdict. They change no ticket, so a failure here does
+    // not block the client's later messages; the next run tries again.
+    for (const m of autoTouches) {
+      try {
+        await store.markMessage(m.message_id, null, now().toISOString())
+        const log = logs.get(m.message_id)
+        if (log && log.status !== 'done') {
+          await store.upsertLog({ message_id: m.message_id, attempts: log.attempts, status: 'done', error: null, processed_at: now().toISOString() })
+        }
+      } catch (e) {
+        result.errors.push(`${m.message_id}: ${errorText(e)}`)
+      }
+    }
   }
 
   // 3. Vote. Dry run without `vote`: list the candidates only (no model calls, no cost).
@@ -200,6 +229,7 @@ export async function runCouncilJob(
       skipped,
       since: o.since ?? null,
       wouldVote: todo.map((m) => ({ message_id: m.message_id, client_id: m.client_id, at: m.message_timestamp })),
+      autoTouches: autoTouches.map((m) => m.message_id),
       note: 'Dry run without ?vote=1: no model calls were made.',
       sla,
     }
@@ -230,8 +260,9 @@ export async function runCouncilJob(
       const ctx: CouncilContext = {
         clientName: client.client_name,
         message: toContextMessage(m, team),
-        recent: recent.map((r) => toContextMessage(r, team)),
-        following: following.map((r) => toContextMessage(r, team)),
+        // Automatic touches are left out of the context: they are not a team reply and must not close a ticket.
+        recent: recent.filter((r) => !isAutoTouchText(r.body)).map((r) => toContextMessage(r, team)),
+        following: following.filter((r) => !isAutoTouchText(r.body)).map((r) => toContextMessage(r, team)),
         open: convs.open,
         recentlyClosed: convs.recentlyClosed,
       }
@@ -283,7 +314,15 @@ export async function runCouncilJob(
 
   // 4. SLA marking always runs: the time budget above leaves room for it.
   const sla = await markSlaBreaches(store, clientIds, o.write, now(), team, result)
-  result.details = { clients: clients.length, since: o.since ?? null, outcomes, skipped, sla, ...(stoppedEarly ? { stoppedEarly } : {}) }
+  result.details = {
+    clients: clients.length,
+    since: o.since ?? null,
+    outcomes,
+    skipped,
+    autoTouches: autoTouches.map((m) => m.message_id),
+    sla,
+    ...(stoppedEarly ? { stoppedEarly } : {}),
+  }
   return result
 }
 
@@ -432,7 +471,8 @@ export async function finishStoredVerdict(
  * Open tickets whose last attached message is incoming and older than sla_minutes are flagged, unless the
  * team replied in the client's chat within sla_minutes of that message. The reply check reads client_messages
  * directly (effective direction, any processing state), so a reply the council has not attached to this
- * ticket yet (backlog, no_action, or attached to another ticket) does not cause a false breach.
+ * ticket yet (backlog, no_action, or attached to another ticket) does not cause a false breach. Our automatic
+ * touches are not a reply.
  */
 async function markSlaBreaches(
   store: CouncilStore,
@@ -455,7 +495,7 @@ async function markSlaBreaches(
         part.map(async (c) => {
           const until = new Date(new Date(c.last_message_at).getTime() + slaMinutes * 60_000).toISOString()
           const msgs = await store.messagesBetween(c.client_id, c.last_message_at, until)
-          return msgs.some((x) => effectiveDirection(x, team) === 'outgoing')
+          return msgs.some((x) => isTeamReply(x, team))
         }),
       )
       part.forEach((c, j) => (replied[j] ? answeredInTime : breached).push(c.id))

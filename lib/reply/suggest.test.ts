@@ -5,6 +5,7 @@ import type { ReplyContext } from '@/lib/data/reply-context'
 import type { ConversationItem, MessageItem } from '@/lib/data/types'
 import type { StoredGuide } from './style-guide'
 import { messagesBefore, pendingQuestion, suggestReply, type SuggestDeps } from './suggest'
+import { FIRST_TOUCH_OFFICE } from '@/lib/touches/templates'
 
 const user: AppUser = { id: 'u1', email: 'asha@example.com', name: 'Asha', role: 'senior_accountant', vaId: 'va1' }
 const guide: StoredGuide = { guide: 'GUIDE', version: 2, model: 'm', builtAt: '2026-11-27T00:00:00Z', messages: 100, corrections: 1 }
@@ -75,6 +76,10 @@ describe('pendingQuestion / messagesBefore', () => {
   it('takes the trailing client messages after our last one', () => {
     expect(pendingQuestion(thread).map((m) => m.id)).toEqual(['m3'])
     expect(pendingQuestion([...thread, msg('m4', '2026-11-27T05:10:00Z', 'outgoing', 'ok')])).toEqual([])
+  })
+  it('skips our automatic touches: the question before them is still pending', () => {
+    const touch = msg('t1', '2026-11-27T05:06:00Z', 'outgoing', FIRST_TOUCH_OFFICE.question)
+    expect(pendingQuestion([...thread, touch]).map((m) => m.id)).toEqual(['m3'])
   })
   it('keeps the n messages before the question', () => {
     expect(messagesBefore(thread, '2026-11-27T05:00:00Z', 1).map((m) => m.id)).toEqual(['m2'])

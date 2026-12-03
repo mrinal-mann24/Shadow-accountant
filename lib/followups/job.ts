@@ -11,6 +11,7 @@ import { loadRoutes } from '@/lib/teams/routing'
 import { defaultConnector } from '@/lib/teams/connector'
 import { siteUrl as defaultSiteUrl } from '@/lib/teams/env'
 import { supabaseTeamsStore } from '@/lib/teams/store'
+import { isAutoTouchText } from '@/lib/touches/templates'
 import type { DeliveryTarget, NotificationKind, ResolveUser, TeamsConnector, TeamsStore } from '@/lib/teams/types'
 import { addBusinessDays, istDate, istEndOfDay, resolveDue } from './dates'
 import { createFollowUpAI } from './extract'
@@ -327,6 +328,7 @@ async function runJob(
             const body = (item.m.body ?? '').trim()
             if (!body) continue
             const dir = effectiveDirection(item.m, team)
+            if (dir === 'outgoing' && isAutoTouchText(body)) continue // our automatic touch: not a team reply
             if (dir === 'outgoing' && mightBeTeamFollowUp(body)) {
               scan.candidates.push({ message_id: item.m.message_id, at: item.m.message_timestamp, check: 'team' })
             } else if (dir === 'incoming' && mightBeRepeatAsk(body)) {
@@ -495,6 +497,9 @@ async function scanMessage(ctx: ScanCtx, m: NewMessage): Promise<void> {
   // An empty body or an acknowledgement ("Ok sir", "Thanks") delivers, answers and promises nothing: no model call.
   if (!body || isAckOnly(body)) return
   const dir = effectiveDirection(m, ctx.team)
+  // Our automatic touch (first touch or holding reply) coming back through va-bot: it answers, delivers and promises
+  // nothing, so it neither resolves nor creates a follow-up. No model call.
+  if (dir === 'outgoing' && isAutoTouchText(body)) return
   const atMs = messageMs(m)
   const msg: ScanMessage = {
     message_id: m.message_id,

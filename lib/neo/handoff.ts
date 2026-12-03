@@ -10,8 +10,9 @@
 
 export const DEFAULT_NEO_HANDOFF_URL = 'http://127.0.0.1:36363/handoff'
 export const NEO_TIMEOUT_MS = 30_000
-/** NEO's own limit is unknown; very large files are refused here with a clear message. */
-export const MAX_HANDOFF_BYTES = 50 * 1024 * 1024
+/** NEO's handoff accepts at most 25 MiB (MAX_FILE_BYTES in NEO's shadow-handoff.ts) and answers 413 above it.
+ *  The same limit here refuses a bigger file up front with a clear message instead of NEO's bare HTTP error. */
+export const MAX_HANDOFF_BYTES = 25 * 1024 * 1024
 
 /**
  * The NEO handoff URL: NEXT_PUBLIC_NEO_HANDOFF_URL when set, else the default. Only a loopback http(s) URL is
@@ -76,7 +77,7 @@ export function neoErrorMessage(r: Extract<NeoResult, { ok: false }>): string {
     case 'timeout':
       return 'NEO did not answer in time. Check in NEO whether the file arrived before sending it again.'
     case 'too_large':
-      return 'This file is larger than 50 MB. Open it in NEO directly.'
+      return 'This file is larger than 25 MB, the most NEO accepts. Open it in NEO directly.'
     case 'bad_config':
       return 'The NEO address is not set up correctly. Ask an Engineer.'
     case 'http':

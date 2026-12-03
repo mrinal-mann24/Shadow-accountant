@@ -49,11 +49,13 @@ Names only live in `.env.example`; never commit values. Set the same names in Ve
 | `OPENROUTER_EMBED_MODEL`                                                            | embed, vector search                                                   | Must return 1536 dimensions (`vector(1536)`), for example `openai/text-embedding-3-small`                                                                                             |
 | `CRON_SECRET`                                                                       | every job route                                                        | Job routes reject every request when it is unset. Vercel Cron sends `Authorization: Bearer $CRON_SECRET` once it is set in the project                                                |
 | `JOBS_WRITE_ENABLED`                                                                | every job and the HubSpot webhook                                      | Writes happen only when this is `true` and the job is in `JOBS_WRITE_ONLY`. Default: dry-run                                                                                          |
-| `JOBS_WRITE_ONLY`                                                                   | every job and the HubSpot webhook                                      | Comma list of the jobs allowed to write: `health-score`, `council`, `hubspot-sync` (also the webhook), `embed`, `teams-notify`, `follow-ups`, `style-guides`. Blank means no job writes (fails closed), so each job has to be named |
+| `JOBS_WRITE_ONLY`                                                                   | every job and the HubSpot webhook                                      | Comma list of the jobs allowed to write: `health-score`, `council`, `hubspot-sync` (also the webhook), `embed`, `teams-notify`, `follow-ups`, `style-guides`, `touches`. Blank means no job writes (fails closed), so each job has to be named |
 | `STYLE_GUIDE_MODEL`                                                                 | `style-guides` job, `scripts/style-guide.ts`                           | Model that writes each pilot client's style guide for Suggested reply. Default `anthropic/claude-opus-5.5`. The reply itself uses `OPENROUTER_MODEL_A`                                     |
 | `COUNCIL_START_DATE`                                                                | council                                                                | IST date `YYYY-MM-DD`. The council only reads messages from 00:00 IST that day; older ones are never voted on. Pilot demo: 30 days back. Go-live: the launch day. Blank reads every unprocessed message; a bad value fails the run |
 | `HEALTH_SCORE_PILOT_ONLY`                                                           | health score                                                           | `true`: the daily run scores only clients with the council on (others have no tickets yet). Set `false` at go-live                                                                     |
 | `TEAMS_BOT_APP_ID`, `TEAMS_BOT_APP_PASSWORD`, `TEAMS_BOT_TENANT_ID`                 | Teams bot (`/api/teams/messages`, `teams-notify` job)                  | Azure Bot app id, client secret value and tenant id. Missing values switch the bot off. See `teams-app/README.md`                                                                    |
+| `TOUCHES_MODE`                                                                      | `touches` job                                                          | `off` (default, also any unknown value), `shadow` (the would-be message goes to the senior accountant's Teams chat only) or `live` (sent on WhatsApp). Sending also needs `touches` in `JOBS_WRITE_ONLY`. Kill switch: `off` |
+| `PERISKOPE_API_KEY`                                                                 | `touches` job (`live` only)                                            | Server only. Periskope API key. Messages go from the senior's office number in settings `team_members.office_numbers`, which must be connected in Periskope |
 | `HUBSPOT_ACCESS_TOKEN`                                                              | HubSpot sync                                                           | Private app token                                                                                                                                                                     |
 | `HUBSPOT_WEBHOOK_SECRET`                                                            | HubSpot webhook                                                        | The HubSpot app's client secret (signature v3)                                                                                                                                        |
 | `HUBSPOT_VA_PIPELINE_ID`, `HUBSPOT_VA_PAID_STAGE_ID`, `HUBSPOT_VA_ACTIVE_STAGE_IDS` | HubSpot sync                                                           | The VA client rule (`specs/hubspot-sync-v2.md`). Blank uses the live portal's ids: Virtual Accounting pipeline, Payment Done, and Payment Done / Ready for Renewal / Renewal Done     |
@@ -118,6 +120,37 @@ shows exactly what a write run would change.
 | Embeddings     | `/api/jobs/embed[?limit=1..100]`             | `0 * * * *`                   | `client_messages.embedding`                                                                                                                                                                                                    |
 | Follow-ups     | `/api/jobs/follow-ups`                       | `5,20,35,50 * * * *`          | `follow_ups` (promises, document requests, repeat asks), settings `follow_ups_scan`, Teams reminder and escalation cards (`teams_notifications`). Pilot clients only (council on), from `COUNCIL_START_DATE`. Needs `supabase/applied/2026-11-18-follow-ups.sql` applied |
 | Style guides   | `/api/jobs/style-guides[?clientIds=a,b&force=1]` | `0 22 * * *` (3:30 am IST) | settings `reply_style_guide:<client_id>` for the Suggested reply pilot clients (settings `reply_pilot_clients`): rebuilt when missing or 7+ days old, from the latest chat plus accountants' edits to suggested replies. A dry run makes no model calls. Needs `supabase/proposals/reply-suggestions.sql` run |
+| Touches        | `/api/jobs/touches[?classify=1]`             | `* * * * *` (every minute)    | settings `touches_sent` (the ledger) and the automatic WhatsApp messages themselves (first touch, holding reply) for the clients in settings `touches_enabled`. Only when `TOUCHES_MODE` is `shadow` (Teams note only) or `live` (WhatsApp through Periskope). A dry run labels with the rules only; `?classify=1` also calls the model. See "Touches" below |
+
+### Touches (first touch and holding reply)
+
+Spec: `specs/touches-v1.md`. When a client in an enabled main group sends a query, question, compliance item or
+document and nobody from the team replies within 5 minutes, Shadow sends one approved acknowledgement (texts in
+`lib/touches/templates.ts`; one text for all types outside office hours, Monday to Friday 9:30 to 18:30 IST). If the
+client adds more before the team replies, one holding reply follows, once per ask. Any human team message ends the
+ask. Nothing is sent for a message older than 2 hours or older than `enabledAt`.
+
+Every touch is claimed in settings `touches_sent` before it is sent (compare-and-swap on the row's `note`, which the
+job rewrites on every save), so a touch is never sent twice: a failed send is recorded as `failed` and not retried.
+At most 10 touches per run. If `touches_sent` ever cannot be read whole, the job sends nothing until the row is
+fixed or cleared by hand (an empty value is fine; pause the job first).
+
+Switching on, in order:
+
+1. Run the eval on the team-approved review sheet (`exports/`, never committed):
+   `npx tsx --conditions=react-server --env-file=.env.local scripts/touches-eval.ts exports/<file>.json`.
+   Target: no "No" example gets a touch, and at least 90% agreement on the rest.
+2. Add settings `touches_enabled` = `{"clientIds": ["<main group client id>", ...], "enabledAt": "<ISO time>"}`
+   (main groups only; set `enabledAt` to the switch-on time so older messages are never answered).
+3. Dry run: `curl -s -H "Authorization: Bearer $CRON_SECRET" "$BASE/api/jobs/touches?classify=1"` and read
+   `details.clients[].planned` and `skipped`.
+4. Shadow trial (2 days): `TOUCHES_MODE=shadow` and `touches` in `JOBS_WRITE_ONLY`. Each would-be message goes to the
+   senior accountant's Teams 1:1 chat (or their linked channel) as a short note. Nothing reaches WhatsApp.
+5. Live: set `PERISKOPE_API_KEY`, check each senior's office number is in `team_members.office_numbers` and connected
+   in Periskope and a member of each pilot group, then `TOUCHES_MODE=live`.
+
+Kill switch, any one of: `TOUCHES_MODE=off`; remove `touches` from `JOBS_WRITE_ONLY`; empty `clientIds` in
+`touches_enabled`. Vercel env changes need a redeploy to take effect; emptying `clientIds` works on the next run.
 
 ### Suggested reply (AI reply drafts pilot)
 

@@ -77,6 +77,7 @@ import {
   type ScanMessage,
 } from './types'
 import type { NotificationKind, NotificationRow, OutgoingActivity, TeamsChannelMap, TeamsConnector, TeamsStore } from '@/lib/teams/types'
+import { FIRST_TOUCH_OFFICE, HOLDING_OFFICE } from '@/lib/touches/templates'
 
 const TZ = 'Asia/Kolkata'
 const ist = (local: string) => new Date(`${local}+05:30`).toISOString()
@@ -1051,5 +1052,36 @@ describe('extend starts a new alert cycle', () => {
     await run(e, { now: new Date(ist('2026-11-18T11:05:00')) })
     expect(e.connector.sent.map((s) => s.card.ref).slice(1)).toEqual([followUpRef('d1', 'chase', cyc(newDue) * 10 + 1)])
     expect(e.store.rows[0]).toMatchObject({ reminder_count: 1, escalated_at: null })
+  })
+})
+
+describe('automatic touches (specs/touches-v1.md)', () => {
+  // Our touch comes back from the office number (a team number) and reads like a promise ("will update").
+  const touch = (id: string, local: string, body: string) => msg(id, local, { team: true, body })
+
+  it('an automatic touch neither resolves a repeat ask nor creates a promise; a human reply still resolves it', async () => {
+    const ask = msg('r1', '2026-11-18T11:00:00', { body: 'Any update on my GST refund? Asking again' })
+    const ai = fakeAI({ client: async () => ({ repeat_ask: { item: 'GST refund status', repeats_message_id: null } }) })
+    const e = env({ store: fakeStore({ messages: [ask] }), ai })
+    await run(e)
+    expect(e.store.rows[0]).toMatchObject({ kind: 'repeat_ask', status: 'open' })
+
+    e.store.messages.push(touch('t1', '2026-11-18T12:05:00', FIRST_TOUCH_OFFICE.query))
+    e.store.messages.push(touch('t2', '2026-11-18T12:06:00', HOLDING_OFFICE[2]))
+    await run(e, { now: new Date(ist('2026-11-18T12:10:00')) })
+    expect(ai.team).not.toHaveBeenCalled()
+    expect(ai.delivered).not.toHaveBeenCalled()
+    expect(e.store.rows).toHaveLength(1)
+    expect(e.store.rows[0].status).toBe('open')
+
+    e.store.messages.push(msg('r2', '2026-11-18T12:15:00', { team: true, body: 'Refund is processed, sharing the order' }))
+    await run(e, { now: new Date(ist('2026-11-18T12:20:00')) })
+    expect(e.store.rows[0]).toMatchObject({ status: 'done', resolved_message_id: 'r2' })
+  })
+
+  it('a dry run does not list an automatic touch as a team candidate', async () => {
+    const e = env({ store: fakeStore({ messages: [touch('t1', '2026-11-18T11:00:00', FIRST_TOUCH_OFFICE.data)] }) })
+    const res = await run(e, { write: false })
+    expect(res.details).toMatchObject({ scan: [{ clientId: 'c1', candidates: [] }, { clientId: 'c2', candidates: [] }] })
   })
 })

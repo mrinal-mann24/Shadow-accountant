@@ -14,5 +14,9 @@ next-env.d.ts
 supabase/**/*.csv
 supabase/**/*APPLIED-rollback.sql
 # Client style guides and their test pairs (scripts/style-guide.ts) are built from client chats.
-style-guides/
+# Anchored to the repo root: unanchored, it also hid the cron route app/api/jobs/style-guides/.
+/style-guides/
 teams-app/dist/
+
+# Local exports with client data (review sheets). Never commit.
+exports/

@@ -6,6 +6,7 @@ import type { Insert, Row } from '@/lib/db/types'
 import { computeClientMetrics } from '@/lib/metrics'
 import { chunk, fetchAll } from '@/lib/data/paginate'
 import { isActiveClient } from '@/lib/data/client-status'
+import { mainGroupsOnly } from './main-group'
 import { loadClientMessagesForMetrics } from '@/lib/metrics/load'
 import {
   computeHealthScore,
@@ -54,14 +55,16 @@ export async function runHealthScoreJob(o: {
   const slaMinutes = parseSlaMinutes(slaRes.data?.value) ?? DEFAULT_SLA_MINUTES
   const windowDays = Math.max(1, Math.round(weights.window_days))
 
-  let clientsQuery = db.from('clients').select('client_id, va_id, whatsapp_group_id, status')
+  let clientsQuery = db.from('clients').select('client_id, va_id, whatsapp_group_id, status, parent_client_id, council_enabled')
   const named = Boolean(o.clientIds && o.clientIds.length > 0)
   clientsQuery = named ? clientsQuery.in('client_id', o.clientIds!) : clientsQuery.not('whatsapp_group_id', 'is', null)
   if (!named && o.pilotOnly) clientsQuery = clientsQuery.eq('council_enabled', true)
   const clientsRes = await clientsQuery
   if (clientsRes.error) throw new Error(`clients: ${clientsRes.error.message}`)
-  // The daily run scores active clients only (Inactive = churned or parked in HubSpot); named clients always run.
-  const clients = (clientsRes.data ?? []).filter((c) => named || isActiveClient(c.status))
+  // The daily run scores active main groups only (Inactive = churned or parked in HubSpot; sub-groups are not scored,
+  // see main-group.ts); named clients always run.
+  const rows = clientsRes.data ?? []
+  const clients = named ? rows : mainGroupsOnly(rows).filter((c) => isActiveClient(c.status))
   if (clients.length === 0) return { ...result, details: { scoreDate, slaMinutes, weights, rows: [] } }
   const ids = clients.map((c) => c.client_id)
 

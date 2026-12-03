@@ -1,0 +1,73 @@
+# Touches V1: first touch and holding reply on WhatsApp
+
+Status: approved 3 Dec 2026 (rules and wording by the seniors and interns; edge cases and scope by Mrinal).
+Pilot clients (main groups only): Ayurpet, Navekadashi, Ragnayor, Down the Rabbit Hole, Healthy Chef.
+Contracts: `lib/touches/types.ts`, `lib/touches/templates.ts` (exact approved texts, office hours, `isAutoTouchText`).
+
+## What it does
+
+1. **First touch.** When a client sends a query, question, compliance item or document in their main WhatsApp group,
+   and no human team reply comes within **5 minutes**, Shadow sends one acknowledgement in the group. Office hours
+   (Mon to Fri, 9:30 to 18:30 IST, decided at send time): a message per type. Outside office hours: one message for
+   all types. Texts in `templates.ts`. Never for OTPs, ok / thanks / greetings, forwarded GST portal or bank messages,
+   or client staff chat.
+2. **Holding reply.** After a first touch, if the client adds another query, question, compliance item or document and
+   no human team reply comes within 5 minutes of it, Shadow sends one short human-sounding holding reply. Once per ask.
+3. **Team reply stops the bot.** Any human team message in the group ends the ask: no more automatic messages for it.
+   Closing the ticket stays with the ticket council (it closes when the team's reply answers the ask). No change there.
+
+An **ask** is the run of client messages since the last human team message in that group; its id is the id of its
+first client message. At most one first touch and one holding reply per ask. A first touch goes to the first
+qualifying message of the ask. Nothing is sent for a client message older than 2 hours (`MAX_AGE_MS`) or older than
+`touches_enabled.enabledAt`.
+
+## Our own messages coming back
+
+va-bot saves every message in the group, including ours, from the office number (team number, so "outgoing").
+`isAutoTouchText(body)` recognises them. Everywhere the code decides "the team replied" (ticket council
+`last_message_direction` and its reply checks, Teams reminder `repliedTickets`, first-reply metrics, follow-ups), an
+automatic touch must NOT count as a human team reply. The council does not vote on them.
+
+## Modes and switches (fail closed)
+
+- `TOUCHES_MODE` env: `off` (default, also any unknown value) / `shadow` / `live`.
+- Writes (ledger, sending) only when `jobsWriteEnabled('touches')`. Otherwise a dry run that reports the plan.
+- `shadow`: the would-be WhatsApp text is posted to the client's senior accountant's Teams 1:1 (or their linked
+  channel) as a short note: client name, the client message (masked), and the text that would be sent. Nothing goes
+  to WhatsApp. This is the 2-day trial.
+- `live`: Periskope `POST https://api.periskope.app/v1/message/send`, headers `Authorization: Bearer
+  PERISKOPE_API_KEY`, `x-phone: <senior's office number, digits with country code 91>`, body
+  `{ "chat_id": "<clients.whatsapp_group_id>@g.us", "message": "<text>" }`. Response has `unique_id`.
+  The office number comes from settings `team_members.office_numbers` where `senior_va_id = clients.va_id`.
+- Enabled clients: settings `touches_enabled` = `{"clientIds": [...], "enabledAt": "<ISO>"}`. Missing or bad row:
+  no client is enabled. Subgroups are separate client ids and are not listed.
+- Kill switch: set `TOUCHES_MODE=off`, or remove `touches` from `JOBS_WRITE_ONLY`, or empty `clientIds`.
+
+## Idempotency (no duplicate messages)
+
+Ledger in settings `touches_sent` (`Ledger` type). For each touch: write the ledger entry with status `claimed`
+FIRST (compare-and-swap: update only if the stored value is unchanged since it was read; on a lost race, skip this
+run), then send, then record `sent` / `shadow` / `failed`. A claimed entry is never sent again, even if the send
+failed (a missed message is preferred over a duplicate). Prune entries older than 14 days on write. At most
+`MAX_SENDS_PER_RUN` sends per run.
+
+## Classification
+
+Rules first (pure): file with no caption = data; OTP / bare code = otp; ok / thanks / greeting / emoji = ack;
+forwarded GST portal or bank notification ("filed successfully", "ARN", "Dear Taxpayer", "GSTN", bank debit / credit
+alerts) = other. Everything else: one model call per batch (OPENROUTER_MODEL_A, temperature 0) with the 2 earlier
+messages as context, text masked with `lib/ai/redact` first, message text fenced and treated as untrusted data.
+Model failure: the message stays unlabelled and gets no touch this run (retried next run while young enough).
+Eval before switching on: `scripts/touches-eval.ts`, cases from the team-approved review sheet (local file in
+`exports/`, never committed). Target: no "No" example gets a touch; at least 90% agreement on the rest.
+
+## Job
+
+`/api/jobs/touches`, cron every minute, `CRON_SECRET`, `maxDuration` 60. Reads enabled clients, their main-group
+messages from the last 24 hours (so an open ask keeps its ledger entry), team numbers, ledger; labels a client message only in the 10 minutes after its 5-minute wait (once, early); plans; re-checks for a human team reply just before claiming; claims; sends. In live mode, touches recorded during the shadow trial are ignored. Returns
+the usual `JobResult` with `details` listing every planned / sent / skipped touch (no phone numbers).
+
+## Not in V1
+
+Second touch (Teams "I'll take it" with person and ETA) and final touch (done / waiting with checklist). Holidays.
+Using Periskope `reply_to` to quote the client message.

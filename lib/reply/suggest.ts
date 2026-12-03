@@ -26,6 +26,7 @@ import {
   SUGGEST_RECENT_MESSAGES,
 } from './suggest-prompt'
 import type { StoredGuide } from './style-guide'
+import { isAutoTouchText } from '@/lib/touches/templates'
 
 /** One attempt plus one retry when the model returns nothing, inside the page's 60 s maxDuration. */
 export const SUGGEST_TIMEOUT_MS = 25_000
@@ -97,6 +98,8 @@ const defaultGenerate: SuggestDeps['generate'] = async (system, prompt) => {
 export function pendingQuestion(messages: MessageItem[]): MessageItem[] {
   const out: MessageItem[] = []
   for (let i = messages.length - 1; i >= 0; i--) {
+    // Our automatic touch is not an answer: the client's question before it is still pending.
+    if (messages[i].direction === 'outgoing' && isAutoTouchText(messages[i].body)) continue
     if (messages[i].direction !== 'incoming') break
     out.unshift(messages[i])
   }

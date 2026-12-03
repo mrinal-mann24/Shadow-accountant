@@ -1,6 +1,7 @@
 // Client style guide for the AI reply drafts: how a client's history becomes a guide, shared by the daily job
 // (lib/reply/guide-job.ts) and scripts/style-guide.ts. Pure.
 import type { MessageItem } from '@/lib/data/types'
+import { isAutoTouchText } from '@/lib/touches/templates'
 import { clean, correctionsBlock, maskNumbers, type Correction } from './chat-text'
 
 /** The strongest model for the guide (Raghav, 25 Nov 2026: use the best model). Override with STYLE_GUIDE_MODEL. */
@@ -39,7 +40,9 @@ export function isRealQuestion(msgs: Pick<MessageItem, 'body'>[]): boolean {
 }
 
 /** Client blocks followed by our team's block within 24 hours, oldest first. */
-export function qaPairs(messages: MessageItem[]): QaPair[] {
+export function qaPairs(all: MessageItem[]): QaPair[] {
+  // Our automatic touches (lib/touches) are not how the team writes: leave them out of the examples.
+  const messages = all.filter((m) => !(m.direction === 'outgoing' && isAutoTouchText(m.body)))
   const out: QaPair[] = []
   let i = 0
   while (i < messages.length) {

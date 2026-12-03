@@ -39,8 +39,8 @@ export type TicketState = StoredConversation & { status: string }
 
 export type SlaCandidate = { id: string; client_id: string; last_message_at: string }
 
-/** A message's direction fields, for the effective direction (lib/team). */
-export type DirectionFields = { direction: string | null; sender_phone: string | null }
+/** A message's direction fields, for the effective direction (lib/team), and its body to tell our automatic touches apart. */
+export type DirectionFields = { direction: string | null; sender_phone: string | null; body?: string | null }
 
 export interface CouncilStore {
   councilClients(clientIds?: string[]): Promise<CouncilClient[]>
@@ -263,7 +263,7 @@ export function supabaseCouncilStore(db: SupabaseClient<Database>): CouncilStore
     async messagesBetween(clientId, after, until) {
       const { data, error } = await db
         .from('client_messages')
-        .select('direction, sender_phone')
+        .select('direction, sender_phone, body')
         .eq('client_id', clientId)
         .gt('message_timestamp', after)
         .lte('message_timestamp', until)

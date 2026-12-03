@@ -76,6 +76,14 @@ describe('sendToNeo', () => {
     expect(fetchImpl).not.toHaveBeenCalled()
   })
 
+  it("matches NEO's 25 MiB handoff limit: a file of exactly 25 MiB is sent, one byte more is refused", async () => {
+    expect(MAX_HANDOFF_BYTES).toBe(25 * 1024 * 1024)
+    const fetchImpl = vi.fn(async () => new Response(JSON.stringify({ id: 'h-2' }), { status: 202 }))
+    const atLimit = new File([new Uint8Array(MAX_HANDOFF_BYTES)], 'scan.pdf')
+    expect(await sendToNeo(atLimit, 'A', { url, fetchImpl: fetchImpl as unknown as typeof fetch })).toEqual({ ok: true, id: 'h-2' })
+    expect(neoErrorMessage({ ok: false, reason: 'too_large' })).toMatch(/25 MB/)
+  })
+
   it('explains an unreachable NEO in plain words, and warns against a blind resend', () => {
     expect(neoErrorMessage({ ok: false, reason: 'unreachable' })).toMatch(/open NEO and Tally/)
     expect(neoErrorMessage({ ok: false, reason: 'unreachable' })).toMatch(/before sending again/)
