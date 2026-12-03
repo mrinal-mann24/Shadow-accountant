@@ -5,6 +5,7 @@ import {
   groupChatId,
   PERISKOPE_SEND_URL,
   periskopeSender,
+  sendPhoneFromEnv,
   SHADOW_CLIENT_CHARS,
   shadowClientText,
   shadowNote,
@@ -171,6 +172,44 @@ describe('teamsShadowSender', () => {
     await expect(noBot.send(t())).rejects.toThrow(/not configured/)
   })
 
+  describe('with interns', () => {
+    const withIntern: PersonalChats = {
+      ...chats,
+      'i@example.com': { conversationId: 'conv-i', serviceUrl: 'https://smba.trafficmanager.net/in/', name: 'Radha', at: '2026-12-02T00:00:00Z' },
+    }
+    const resolve = async (e: string): Promise<AppUser> =>
+      e === 'i@example.com'
+        ? ({ id: e, email: e, name: 'Radha', role: 'intern', vaId: null, clientIds: ['c1', 'c1-sub'] } as unknown as AppUser)
+        : user(e, 'va1')
+
+    it("also posts the note to the client's interns, not to interns of other clients", async () => {
+      const { c, sent } = connector()
+      const s = teamsShadowSender({ store: store(withIntern), resolveUser: resolve, connector: c })
+      await s.send(t({ clientId: 'c1' }))
+      expect(sent.map((x) => x.conversationId)).toEqual(['conv-1', 'conv-i'])
+      await s.send(t({ clientId: 'c9' }))
+      expect(sent.map((x) => x.conversationId)).toEqual(['conv-1', 'conv-i', 'conv-1'])
+    })
+
+    it('reaches the intern even when the senior has no chat', async () => {
+      const { c, sent } = connector()
+      const onlyIntern = { 'i@example.com': withIntern['i@example.com'] }
+      const s = teamsShadowSender({ store: store(onlyIntern), resolveUser: resolve, connector: c })
+      expect(await s.send(t({ clientId: 'c1' }))).toEqual({ status: 'shadow' })
+      expect(sent.map((x) => x.conversationId)).toEqual(['conv-i'])
+    })
+
+    it('counts as delivered when one chat fails, and throws only when every chat fails', async () => {
+      const { c } = connector()
+      const flaky: TeamsConnector = { ...c, send: async (u, id, a) => (id === 'conv-i' ? Promise.reject(new Error('teams: 403')) : c.send(u, id, a)) }
+      const s = teamsShadowSender({ store: store(withIntern), resolveUser: resolve, connector: flaky })
+      expect(await s.send(t({ clientId: 'c1' }))).toEqual({ status: 'shadow' })
+      const down: TeamsConnector = { ...c, send: async () => Promise.reject(new Error('teams: 503')) }
+      const s2 = teamsShadowSender({ store: store(withIntern), resolveUser: resolve, connector: down })
+      await expect(s2.send(t({ clientId: 'c1' }))).rejects.toThrow(/503/)
+    })
+  })
+
   it('loads the routes once per sender', async () => {
     const { c, sent } = connector()
     const personalChats = vi.fn(async () => chats)
@@ -183,5 +222,22 @@ describe('teamsShadowSender', () => {
     await s.send(t({ clientId: 'c2' }))
     expect(personalChats).toHaveBeenCalledTimes(1)
     expect(sent).toHaveLength(2)
+  })
+})
+
+describe('sendPhoneFromEnv', () => {
+  it('blank or unset means no fixed number', () => {
+    expect(sendPhoneFromEnv('')).toBeUndefined()
+    expect(sendPhoneFromEnv('   ')).toBeUndefined()
+  })
+  it('accepts 10 digits or 91 + 10 digits, ignoring spaces, + and dashes', () => {
+    expect(sendPhoneFromEnv('98765 01234')).toBe('919876501234')
+    expect(sendPhoneFromEnv('+91 98765-01234')).toBe('919876501234')
+    expect(sendPhoneFromEnv('919876501234')).toBe('919876501234')
+  })
+  it('anything else is invalid', () => {
+    expect(sendPhoneFromEnv('12345')).toBe('invalid')
+    expect(sendPhoneFromEnv('44 7700 900123')).toBe('invalid')
+    expect(sendPhoneFromEnv('abc')).toBe('invalid')
   })
 })

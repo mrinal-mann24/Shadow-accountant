@@ -236,6 +236,30 @@ describe('runTouchesJob: sending', () => {
     expect(state.current().asks.m1.first).toMatchObject({ status: 'sent', mode: 'live', providerId: 'p1' })
   })
 
+  it('PERISKOPE_SEND_PHONE sends every live touch from that one number, even with no office number saved', async () => {
+    const { store } = fakeStore({ messages: [msg('m1', 'c1', ago(6), 'Need the P&L for October')], office: {} })
+    const live = fakeSender()
+    const r = await runTouchesJob(
+      { write: true, now: NOW, mode: 'live', sendPhone: '+91 98765 01234' },
+      { store, classify: fakeClassify().classify, senders: { live: live.sender } },
+    )
+    expect(r.written).toBe(1)
+    expect(live.calls[0]).toMatchObject({ officeNumber: '919876501234' })
+  })
+
+  it('an invalid PERISKOPE_SEND_PHONE stops live sending before anything is claimed', async () => {
+    const { store, state } = fakeStore({ messages: [msg('m1', 'c1', ago(6), 'Need the P&L')], office: { va1: '919876543210' } })
+    const live = fakeSender()
+    const r = await runTouchesJob(
+      { write: true, now: NOW, mode: 'live', sendPhone: '12345' },
+      { store, classify: fakeClassify().classify, senders: { live: live.sender } },
+    )
+    expect(live.calls).toEqual([])
+    expect(r.fatal).toBe(true)
+    expect(r.errors.join(' ')).toMatch(/PERISKOPE_SEND_PHONE/)
+    expect(state.current().asks.m1).toBeUndefined()
+  })
+
   it('saves the claim before sending', async () => {
     const { store, state } = fakeStore({ messages: [msg('m1', 'c1', ago(6), 'Need the P&L')], office: { va1: '919876543210' } })
     let atSend: string | undefined

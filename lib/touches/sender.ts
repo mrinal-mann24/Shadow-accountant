@@ -7,7 +7,7 @@ import { supabaseTeamsStore } from '@/lib/teams/store'
 import type { ResolveUser, TeamsConnector } from '@/lib/teams/types'
 
 // Where an automatic touch goes. live: the client's WhatsApp group through Periskope, from the senior's office number.
-// shadow: a plain note to the client's senior accountant in Teams (trial; nothing reaches the client).
+// shadow: a plain note to the client's senior accountant and interns in Teams (trial; nothing reaches the client).
 // Errors never carry the API key, phone numbers or response bodies. Spec: specs/touches-v1.md (Modes and switches).
 
 export type TouchSend = {
@@ -37,6 +37,19 @@ export const SHADOW_CLIENT_CHARS = 200
 
 const OFFICE_NUMBER = /^91\d{10}$/
 const GROUP_ID = /^[0-9][0-9-]{5,60}$/
+
+/**
+ * PERISKOPE_SEND_PHONE: one number that sends every touch (the number connected in Periskope), instead of each
+ * senior's office number. Unset or blank: undefined (use the office number). Set but not a valid Indian mobile
+ * (10 digits, or 91 + 10 digits; spaces, + and dashes are ignored): 'invalid', and live sends stop (fail closed).
+ */
+export function sendPhoneFromEnv(value: string | undefined = process.env.PERISKOPE_SEND_PHONE): string | 'invalid' | undefined {
+  const raw = (value ?? '').trim()
+  if (!raw) return undefined
+  const digits = raw.replace(/[\s+\-()]/g, '')
+  if (/^\d{10}$/.test(digits)) return `91${digits}`
+  return OFFICE_NUMBER.test(digits) ? digits : 'invalid'
+}
 
 function periskopeKey(explicit?: string): string {
   return (explicit ?? process.env.PERISKOPE_API_KEY ?? '').trim()
@@ -113,7 +126,7 @@ export type TeamsShadowDeps = {
   connector?: TeamsConnector | null
 }
 
-/** Posts the would-be WhatsApp message to the senior accountant's Teams 1:1 chat (or linked channel). */
+/** Posts the would-be WhatsApp message to the senior accountant's Teams 1:1 chat (or linked channel) and the client's interns' chats. */
 export function teamsShadowSender(deps: TeamsShadowDeps = {}): TouchSender {
   const connector = (): TeamsConnector | null => ('connector' in deps ? (deps.connector ?? null) : defaultConnector())
   let routes: Promise<Routes> | null = null
@@ -135,13 +148,22 @@ export function teamsShadowSender(deps: TeamsShadowDeps = {}): TouchSender {
       const c = connector()
       if (!c) throw new Error('teams: the Teams bot is not configured')
       const r = await getRoutes()
-      const target = r.accountant(t.vaId)
-      if (!target) {
+      // The senior plus the client's interns (they reply on WhatsApp Web, so they judge the trial best). Deduped.
+      const targets = [r.accountant(t.vaId), ...r.interns(t.clientId)].filter(
+        (x, i, all): x is NonNullable<typeof x> => !!x && all.findIndex((y) => y?.id === x.id) === i,
+      )
+      if (targets.length === 0) {
         throw new Error(
           r.lookupFailed ? 'teams: a Teams role lookup failed, no chat for the accountant' : 'teams: no Teams chat for the client\'s accountant',
         )
       }
-      await c.send(target.serviceUrl, target.id, { type: 'message', text: shadowNote(t), textFormat: 'plain' })
+      const activity = { type: 'message' as const, text: shadowNote(t), textFormat: 'plain' as const }
+      const results = await Promise.allSettled(targets.map((x) => c.send(x.serviceUrl, x.id, activity)))
+      // One delivered note is enough to record the trial touch; it only fails when nobody got it.
+      const failed = results.find((x): x is PromiseRejectedResult => x.status === 'rejected')
+      if (failed && results.every((x) => x.status === 'rejected')) {
+        throw failed.reason instanceof Error ? failed.reason : new Error(String(failed.reason))
+      }
       return { status: 'shadow' }
     },
   }

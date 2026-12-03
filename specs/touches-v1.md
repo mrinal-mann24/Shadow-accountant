@@ -33,12 +33,14 @@ automatic touch must NOT count as a human team reply. The council does not vote 
 - `TOUCHES_MODE` env: `off` (default, also any unknown value) / `shadow` / `live`.
 - Writes (ledger, sending) only when `jobsWriteEnabled('touches')`. Otherwise a dry run that reports the plan.
 - `shadow`: the would-be WhatsApp text is posted to the client's senior accountant's Teams 1:1 (or their linked
-  channel) as a short note: client name, the client message (masked), and the text that would be sent. Nothing goes
+  channel) and to the 1:1 chat of each intern assigned to the client (3 Dec 2026) as a short note: client name, the client message (masked), and the text that would be sent. Nothing goes
   to WhatsApp. This is the 2-day trial.
 - `live`: Periskope `POST https://api.periskope.app/v1/message/send`, headers `Authorization: Bearer
   PERISKOPE_API_KEY`, `x-phone: <senior's office number, digits with country code 91>`, body
   `{ "chat_id": "<clients.whatsapp_group_id>@g.us", "message": "<text>" }`. Response has `unique_id`.
   The office number comes from settings `team_members.office_numbers` where `senior_va_id = clients.va_id`.
+  If `PERISKOPE_SEND_PHONE` is set (3 Dec 2026: the pilot sends from one number connected in Periskope), that one number
+  is used for every client instead. Set but invalid: live sending stops.
 - Enabled clients: settings `touches_enabled` = `{"clientIds": [...], "enabledAt": "<ISO>"}`. Missing or bad row:
   no client is enabled. Subgroups are separate client ids and are not listed.
 - Kill switch: set `TOUCHES_MODE=off`, or remove `touches` from `JOBS_WRITE_ONLY`, or empty `clientIds`.

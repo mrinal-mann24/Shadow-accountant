@@ -33,6 +33,21 @@ describe('buildRoutes', () => {
     expect(r.skipped).toEqual([])
   })
 
+  it("interns(clientId) gives the 1:1 chats of that client's interns only, and interns get no accountant or escalation route", async () => {
+    const withInterns: Record<string, AppUser> = {
+      ...people,
+      'radha@x.in': { id: 'u5', email: 'radha@x.in', name: 'Radha', role: 'intern', vaId: null, clientIds: ['c1', 'c1-sub'] },
+      'sofiya@x.in': { id: 'u6', email: 'sofiya@x.in', name: 'Sofiya', role: 'intern', vaId: null, clientIds: [] },
+    }
+    const chats: PersonalChats = { 'asha@x.in': chat('a:asha'), 'radha@x.in': chat('a:radha'), 'sofiya@x.in': chat('a:sofiya') }
+    const r = await buildRoutes(null, chats, async (e) => withInterns[e] ?? null)
+    expect(r.interns('c1')).toEqual([{ id: 'a:radha', name: 'Radha (1:1)', serviceUrl: SVC }])
+    expect(r.interns('c1-sub').map((t) => t.id)).toEqual(['a:radha'])
+    expect(r.interns('c2')).toEqual([])
+    expect(r.escalations()).toEqual([])
+    expect(r.accountant('va1')?.id).toBe('a:asha')
+  })
+
   it('falls back to the Escalations channel when no Admin or Engineer has a chat', async () => {
     const r = await buildRoutes(MAP, { 'asha@x.in': chat('a:asha') }, resolve)
     expect(r.escalations()).toEqual([{ id: 'ch-esc', name: 'Escalations', serviceUrl: MAP.serviceUrl }])

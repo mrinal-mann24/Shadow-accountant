@@ -4,6 +4,7 @@
 //
 //   Senior Accountant  -> their own 1:1 chat (cards for their clients: tickets, reminders, files, follow-ups)
 //   Admin, Engineer    -> their own 1:1 chat (escalations)
+//   Intern             -> their own 1:1 chat, only through interns(clientId) (touches trial notes for their clients)
 //   nobody in 1:1      -> the accountant's linked channel / the Escalations channel, when those still exist
 //
 // Roles are looked up again from the email on every load (the same rules as web sign-in), so a person who loses
@@ -19,6 +20,8 @@ export type Routes = {
   accountant(vaId: string | null): DeliveryTarget | null
   /** 1:1 chats of Admins and Engineers, else the Escalations channel, else []. */
   escalations(): DeliveryTarget[]
+  /** 1:1 chats of the interns assigned to this client (their clients plus sub-groups). No channel fallback. */
+  interns(clientId: string): DeliveryTarget[]
   /** True when there is anywhere at all to post. */
   any: boolean
   /** Stored chats skipped: no access any more, or the lookup failed (with why). */
@@ -56,6 +59,7 @@ export async function buildRoutes(
 ): Promise<Routes> {
   const byVa = new Map<string, DeliveryTarget>()
   const escalations: DeliveryTarget[] = []
+  const internTargets: { target: DeliveryTarget; clientIds: Set<string> }[] = []
   const skipped: string[] = []
   let lookupFailed = false
   // Look everyone up together (each lookup reads the accountants and auth users), then route in stored order.
@@ -84,6 +88,7 @@ export async function buildRoutes(
     const target = personalTarget(chat, user.name || chat.name || email)
     if (user.role === 'senior_accountant' && user.vaId) byVa.set(user.vaId, target)
     if (ESCALATION_ROLES.includes(user.role) && !escalations.some((t) => t.id === target.id)) escalations.push(target)
+    if (user.role === 'intern' && user.clientIds?.length) internTargets.push({ target, clientIds: new Set(user.clientIds) })
   }
 
   const channel = (ref: { id: string; name: string | null } | null | undefined): DeliveryTarget | null =>
@@ -101,6 +106,7 @@ export async function buildRoutes(
       return channel(map?.accountants[vaId])
     },
     escalations: () => finalEscalations,
+    interns: (clientId) => internTargets.filter((i) => i.clientIds.has(clientId)).map((i) => i.target),
     any: byVa.size > 0 || finalEscalations.length > 0 || Object.keys(map?.accountants ?? {}).length > 0,
     skipped,
     lookupFailed,

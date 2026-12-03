@@ -4,7 +4,7 @@ import { classifyMessages, type ClassifyItem } from './classify'
 import { ruleLabel } from './classify-rules'
 import { claimTouch, pruneLedger, recordResult } from './ledger'
 import { buildAsks, entryForOpenAsk, planTouches, type TouchSkip } from './plan'
-import { periskopeSender, teamsShadowSender, type TouchSender } from './sender'
+import { periskopeSender, sendPhoneFromEnv, teamsShadowSender, type TouchSender } from './sender'
 import { supabaseTouchesStore, type StoredLedger, type TouchClient, type TouchesStore } from './store'
 import {
   MAX_AGE_MS,
@@ -128,7 +128,8 @@ export function classifyItems(groupSorted: TouchMessage[], targets: TouchMessage
 }
 
 export async function runTouchesJob(
-  o: { write: boolean; now: Date; mode?: TouchMode; classify?: boolean },
+  /** sendPhone: the raw PERISKOPE_SEND_PHONE value (read from the env when omitted). */
+  o: { write: boolean; now: Date; mode?: TouchMode; classify?: boolean; sendPhone?: string },
   deps: TouchesJobDeps = {},
 ): Promise<JobResult> {
   const clock = deps.clock ?? Date.now
@@ -242,7 +243,9 @@ export async function runTouchesJob(
     return result
   }
   const sender = mode === 'live' ? (deps.senders?.live ?? periskopeSender()) : (deps.senders?.shadow ?? teamsShadowSender())
-  const problem = sender.check?.() ?? null
+  // One fixed sending number (PERISKOPE_SEND_PHONE) replaces the per-senior office number when set.
+  const sendPhone = mode === 'live' ? sendPhoneFromEnv(o.sendPhone) : undefined
+  const problem = sender.check?.() ?? (sendPhone === 'invalid' ? 'PERISKOPE_SEND_PHONE is not a valid mobile number' : null)
   if (problem) {
     result.errors.push(`${mode}: ${problem}; nothing was claimed or sent`)
     result.fatal = true
@@ -269,7 +272,7 @@ export async function runTouchesJob(
         continue
       }
       try {
-        officeNumber = await store.officeNumber(client.vaId)
+        officeNumber = sendPhone ?? (await store.officeNumber(client.vaId))
       } catch (e) {
         result.errors.push(`office number for ${client.clientName}: ${message(e)}`)
         continue
