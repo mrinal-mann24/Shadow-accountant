@@ -447,7 +447,7 @@ describe('messagesToLabel and classifyItems', () => {
     const sorted = [msg('a', 'c1', ago(30), 'A'), msg('b', 'c1', ago(20), 'B', 'team'), msg('c', 'c1', ago(10), 'C'), msg('d', 'c1', ago(9), 'D')]
     expect(classifyItems(sorted, [sorted[0], sorted[3]])).toEqual([
       { id: 'a', body: 'A', messageType: 'chat', before: [] },
-      { id: 'd', body: 'D', messageType: 'chat', before: ['B', 'C'] },
+      { id: 'd', body: 'D', messageType: 'chat', before: ['Our team: B', 'Client: C'] },
     ])
   })
 })

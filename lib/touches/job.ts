@@ -123,7 +123,9 @@ export function classifyItems(groupSorted: TouchMessage[], targets: TouchMessage
   const index = new Map(groupSorted.map((m, i) => [m.id, i]))
   return targets.map((m) => {
     const i = index.get(m.id) ?? 0
-    return { id: m.id, body: m.body, messageType: m.messageType, before: groupSorted.slice(Math.max(0, i - 2), i).map((b) => b.body) }
+    // Who sent each earlier message, so the labeller can tell a client answering our team from a new ask.
+    const before = groupSorted.slice(Math.max(0, i - 2), i).map((b) => `${b.from === 'client' ? 'Client' : 'Our team'}: ${b.body}`)
+    return { id: m.id, body: m.body, messageType: m.messageType, before }
   })
 }
 

@@ -60,8 +60,10 @@ forwarded GST portal or bank notification ("filed successfully", "ARN", "Dear Ta
 alerts) = other. Everything else: one model call per batch (OPENROUTER_MODEL_A, temperature 0) with the 2 earlier
 messages as context, text masked with `lib/ai/redact` first, message text fenced and treated as untrusted data.
 Model failure: the message stays unlabelled and gets no touch this run (retried next run while young enough).
-3 Dec 2026 (trial): a client reply that explains, answers or disputes a point our team raised ("The CS made that
-payment on our behalf") is question, not data, so it does not get the "we will update it in the books" reply.
+3 Dec 2026 (live): a client text reply that answers, confirms, explains or disputes something our team asked or raised
+("Seperate revenue stream", "The CS made that payment on our behalf") is ack: no touch, the team is already in that
+conversation. It gets a touch only if it also asks something new. A file sent in reply is still data. Each earlier
+message given to the model starts with "Our team:" or "Client:" so it can tell an answer to us from a client's own ask.
 Eval before switching on: `scripts/touches-eval.ts`, cases from the team-approved review sheet (local file in
 `exports/`, never committed). Target: no "No" example gets a touch; at least 90% agreement on the rest.
 

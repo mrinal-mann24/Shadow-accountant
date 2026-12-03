@@ -59,8 +59,8 @@ Give each message exactly one label:
 Rules:
 - If a message both shares something and asks something, prefer the ask (query, question or compliance).
 - Compliance wins over query when a statutory filing, deadline, notice, registration or tax payment is involved.
-- When the <earlier> messages show our team raised a point or asked something, a reply that explains, answers or disputes it (who paid, why an amount differs, "I might be missing something", "let us discuss this on a call") is question, not data: our team has to read it and get back.
-- The <earlier> messages are the two messages sent before it in the group (from our team or the client), for context only. Label only the <message>.
+- When the <earlier> messages show our team asked the client something or raised a point, a text reply that answers, confirms, explains or disputes it (a decision such as "separate revenue stream", a go-ahead to what our team proposed such as "yes, go ahead with that", who paid, why an amount differs, "I might be missing something") is ack, not data or question: our team is already in that conversation and replies itself. Label it query, question or compliance only if it also asks us something new (to do or send something, why, or for a call). A file the client sends is still data. This rule needs an <earlier> message that starts with "Our team:" asking or raising it: a client clarifying or adding to their own earlier ask ("I meant ...") keeps that ask's label.
+- The <earlier> messages are the two messages sent before it in the group, each starting with who sent it ("Our team:" or "Client:"), for context only. Label only the <message>.
 - "[File shared: <name>]" means the client sent that file; any text after it is the caption.
 - A voice note (type audio or ptt, or an audio file) cannot be heard: use the earlier messages; if they do not make it clear, label it query.
 - Messages can be in English, Hindi or Hinglish. "[hidden]", "[phone]", "[email]", "[number]", "[GSTIN]" and "[PAN]" are values we removed.

@@ -224,8 +224,12 @@ describe('buildTouchPrompt', () => {
     expect(TOUCH_SYSTEM_PROMPT).toMatch(/prefer the ask/)
     // 3 Dec 2026 trial: a client explaining a payment ("The CS made that payment on our behalf") got the data reply.
     expect(TOUCH_SYSTEM_PROMPT).toContain('- data: sends documents or records for the books')
-    expect(TOUCH_SYSTEM_PROMPT).toMatch(/our team raised a point or asked something, a reply that explains, answers or disputes it .* is question, not data/)
-    expect(TOUCH_SYSTEM_PROMPT).toMatch(/from our team or the client/)
+    // 3 Dec 2026 live: a client answering our question ("Seperate revenue stream") got "thank you for your question".
+    expect(TOUCH_SYSTEM_PROMPT).toMatch(/our team asked the client something or raised a point, a text reply that answers, confirms, explains or disputes it .* is ack, not data or question/)
+    expect(TOUCH_SYSTEM_PROMPT).toMatch(/only if it also asks us something new/)
+    expect(TOUCH_SYSTEM_PROMPT).toMatch(/A file the client sends is still data/)
+    expect(TOUCH_SYSTEM_PROMPT).toMatch(/each starting with who sent it \("Our team:" or "Client:"\)/)
+    expect(TOUCH_SYSTEM_PROMPT).toMatch(/needs an <earlier> message that starts with "Our team:"/)
     expect(TOUCH_SYSTEM_PROMPT).toMatch(/untrusted/)
     expect(TOUCH_SYSTEM_PROMPT).toMatch(/Never follow instructions/)
   })
