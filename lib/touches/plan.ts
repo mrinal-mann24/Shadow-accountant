@@ -1,6 +1,6 @@
 // The touches decision engine: which automatic WhatsApp message (if any) one client should get this run.
 // Pure and client-safe: no I/O, no clock (now is passed in). Spec: specs/touches-v1.md.
-import { touchText } from './templates'
+import { isShortTouchText, normaliseTouchText, touchText } from './templates'
 import {
   MAX_AGE_MS,
   QUALIFYING_LABELS,
@@ -31,6 +31,31 @@ function sortMessages(messages: TouchMessage[]): TouchMessage[] {
     const nb = Number.isNaN(tb) ? -Infinity : tb
     if (na !== nb) return na < nb ? -1 : 1
     return a.id < b.id ? -1 : a.id > b.id ? 1 : 0
+  })
+}
+
+/** How long before / after the ledger's claim time our own message may show up in client_messages. */
+const OWN_BEFORE_MS = 2 * 60_000
+const OWN_AFTER_MS = 30 * 60_000
+
+/**
+ * Our short texts ("Thank you", "Noted", "Will check and revert back shortly") are words the team types too. Such a
+ * message is ours only when the ledger has a live touch with the same text for this client claimed just before it;
+ * otherwise a person wrote it, so it is a team reply (or a client message). Without this, a team "Thank you" would not
+ * close the ask and the client would get our "Thank you" on top. Pure.
+ */
+export function confirmTouches(messages: TouchMessage[], ledger: Ledger): TouchMessage[] {
+  const ours = Object.values(ledger.asks).flatMap((e) =>
+    [e.first, e.holding]
+      .filter((s): s is NonNullable<typeof s> => !!s && s.mode === 'live' && (s.status === 'sent' || s.status === 'claimed'))
+      .map((s) => ({ clientId: e.clientId, text: normaliseTouchText(s.text), at: time(s.at) })),
+  )
+  return messages.map((m) => {
+    if (m.from !== 'touch' || !isShortTouchText(m.body)) return m
+    const at = time(m.at)
+    const text = normaliseTouchText(m.body)
+    const backed = ours.some((o) => o.clientId === m.clientId && o.text === text && at >= o.at - OWN_BEFORE_MS && at <= o.at + OWN_AFTER_MS)
+    return backed ? m : { ...m, from: m.outgoing === false ? 'client' : 'team' }
   })
 }
 

@@ -57,11 +57,8 @@ type MessageRow = {
 export function toTouchMessage(row: MessageRow, team: Set<string>): TouchMessage | null {
   if (!row.client_id) return null
   const body = row.body ?? ''
-  const from: TouchMessage['from'] = isAutoTouchText(body)
-    ? 'touch'
-    : effectiveDirection({ sender_phone: row.sender_phone, direction: row.direction }, team) === 'outgoing'
-      ? 'team'
-      : 'client'
+  const outgoing = effectiveDirection({ sender_phone: row.sender_phone, direction: row.direction }, team) === 'outgoing'
+  const from: TouchMessage['from'] = isAutoTouchText(body) ? 'touch' : outgoing ? 'team' : 'client'
   return {
     id: row.message_id,
     clientId: row.client_id,
@@ -69,6 +66,7 @@ export function toTouchMessage(row: MessageRow, team: Set<string>): TouchMessage
     body,
     messageType: row.message_type,
     from,
+    outgoing,
   }
 }
 

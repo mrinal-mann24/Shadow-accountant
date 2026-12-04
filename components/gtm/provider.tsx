@@ -1,15 +1,14 @@
 'use client'
 // Shadow GTM client state: the data, board filters (kept in this browser), the lead drawer and dialogs, toasts,
-// and saves. Saves show straight away and roll back if the server refuses them. With sample data, edits and new
-// leads stay on this screen until the page reloads.
+// and saves. Saves go to the Google Sheet; they show straight away and roll back if the Sheet refuses them.
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
-import { applyUpdate, EMPTY_FILTERS, normaliseCrmData, todayIst, type BoardMode, type LeadFilters } from '@/lib/gtm/logic'
+import { applyUpdate, EMPTY_FILTERS, todayIst, type BoardMode, type LeadFilters } from '@/lib/gtm/logic'
 import type { CrmData, Lead, LeadUpdates } from '@/lib/gtm/types'
 
 export type Toast = { id: number; text: string; tone: 'ok' | 'error' }
 
 type SaveArgs = { lead: Lead; updates: LeadUpdates; etaIso?: string | null; note?: string; log?: string }
-type CreateArgs = { firm: string; updates: LeadUpdates; etaIso?: string; note?: string; leadSource?: string }
+type CreateArgs = { firm: string; updates: LeadUpdates; note?: string; leadSource?: string }
 
 type GtmState = {
   data: CrmData
@@ -128,18 +127,13 @@ export function GtmProvider({ initial, userName, children }: { initial: CrmData;
 
   const save = useCallback(
     async ({ lead: l, updates, etaIso, note = '', log = '' }: SaveArgs) => {
-      if (!data.live && !data.sample) {
+      if (!data.live) {
         toast('Editing is not available on this read-only copy.', 'error')
         return false
       }
       if (!Object.keys(updates).length && !note.trim()) {
         toast('No changes')
         return false
-      }
-      if (data.sample) {
-        replaceLead(l.row, applyUpdate(l, updates, etaIso, [log, note.trim()].filter(Boolean).join('. '), today, userName))
-        toast('Saved on this screen only. Sample data resets when the page reloads.')
-        return true
       }
       if (inFlight.current.has(l.row)) {
         toast(`Still saving the last change to ${l.brand}. Try again in a moment.`, 'error')
@@ -160,7 +154,7 @@ export function GtmProvider({ initial, userName, children }: { initial: CrmData;
           setEditRow(remap)
           setDraftRow(remap)
         }
-        toast('Saved')
+        toast('Saved to the Sheet')
         return true
       } catch (e) {
         replaceLead(l.row, l)
@@ -173,45 +167,32 @@ export function GtmProvider({ initial, userName, children }: { initial: CrmData;
         markSaving(l.row, false)
       }
     },
-    [data.live, data.sample, today, userName, toast],
+    [data.live, today, userName, toast],
   )
 
   const refresh = useCallback(
     async (silent = false) => {
-      if (data.sample) {
-        if (!silent) toast('Sample data: there is nothing to refresh until real data is connected.')
-        return
-      }
       setRefreshing(true)
       try {
         const res = await fetch('/api/gtm/data', { cache: 'no-store' })
         const json = (await res.json().catch(() => ({}))) as CrmData & { error?: string }
         if (!res.ok) throw new Error(json.error || `Request failed (${res.status})`)
         setData(json)
-        if (!silent) toast('Refreshed')
+        if (!silent) toast('Refreshed from the Sheet')
       } catch (e) {
         if (!silent) toast(`Refresh failed: ${(e as Error).message}`, 'error')
       } finally {
         setRefreshing(false)
       }
     },
-    [data.sample, toast],
+    [toast],
   )
   useEffect(() => {
     refreshRef.current = refresh
   }, [refresh])
 
   const createLead = useCallback(
-    async ({ firm, updates, etaIso, note = '', leadSource }: CreateArgs) => {
-      if (data.sample) {
-        const row = Math.max(1, ...data.leads.map((x) => x.row)) + 1
-        const status = updates.Status || 'Yet to be connected'
-        const base = normaliseCrmData({ leads: [{ row, brand: firm, status, owner: 'Gagan', leadSource }] }).leads[0]
-        const created = applyUpdate(base, updates, etaIso, ['Created', note.trim()].filter(Boolean).join('. '), today, userName)
-        setData((d) => ({ ...d, leads: [...d.leads, created] }))
-        toast(`Added ${firm} on this screen only (sample data)`)
-        return true
-      }
+    async ({ firm, updates, note = '', leadSource }: CreateArgs) => {
       if (!data.live) {
         toast('Adding leads is not available on this read-only copy.', 'error')
         return false
@@ -224,7 +205,7 @@ export function GtmProvider({ initial, userName, children }: { initial: CrmData;
           note,
           ...(leadSource ? { leadSource } : {}),
         })
-        toast(r.created === false ? `Firm already existed, updated row ${r.row}` : `Created row ${r.row}`)
+        toast(r.created === false ? `${firm} was already in the Sheet, updated row ${r.row}` : `Added ${firm} to the Sheet, row ${r.row}`)
         await refresh(true)
         return true
       } catch (e) {
@@ -232,14 +213,14 @@ export function GtmProvider({ initial, userName, children }: { initial: CrmData;
         return false
       }
     },
-    [data.live, data.sample, data.leads, today, userName, refresh, toast],
+    [data.live, refresh, toast],
   )
 
   const value: GtmState = {
     data,
     today,
     userName,
-    canWrite: data.live || data.sample,
+    canWrite: data.live,
     savingRows,
     filters,
     setFilters,

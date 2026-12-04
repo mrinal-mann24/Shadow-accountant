@@ -131,7 +131,7 @@ export function BoardView() {
     <div>
       <GtmTitle
         title="Kanban"
-        description={canWrite ? 'Drag a card to another column to change its status, or open it to edit. Every change is signed with your name.' : 'Read-only copy.'}
+        description={canWrite ? 'Drag a card to another column to change its status, or open it to edit. Every change is saved to the Sheet with your name.' : 'Read-only copy of the Sheet.'}
       >
         <ModeBar />
       </GtmTitle>

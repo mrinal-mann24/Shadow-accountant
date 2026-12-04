@@ -3,7 +3,7 @@ import type { JobResult } from '@/lib/jobs/guard'
 import { classifyMessages, type ClassifyItem } from './classify'
 import { ruleLabel } from './classify-rules'
 import { claimTouch, pruneLedger, recordResult } from './ledger'
-import { buildAsks, entryForOpenAsk, planTouches, type TouchSkip } from './plan'
+import { buildAsks, confirmTouches, entryForOpenAsk, planTouches, type TouchSkip } from './plan'
 import { periskopeSender, sendPhoneFromEnv, teamsShadowSender, type TouchSender } from './sender'
 import { supabaseTouchesStore, type StoredLedger, type TouchClient, type TouchesStore } from './store'
 import {
@@ -176,6 +176,8 @@ export async function runTouchesJob(
     result.fatal = true
     return result
   }
+  // A typed "Thank you" or "Noted" from the team is a team reply, not our automatic message (see confirmTouches).
+  messages = confirmTouches(messages, stored.ledger)
   summary.enabledAt = enabled.enabledAt
   summary.messages = messages.length
   result.processed = clients.length
@@ -289,7 +291,7 @@ export async function runTouchesJob(
     // in this group since the client message. If an intern answered meanwhile, no automatic message goes out.
     if (Number.isFinite(at)) {
       try {
-        const fresh = await store.messages([client.clientId], new Date(at).toISOString())
+        const fresh = confirmTouches(await store.messages([client.clientId], new Date(at).toISOString()), state.ledger)
         if (fresh.some((m) => m.from === 'team' && Date.parse(m.at) >= at)) {
           detail.skipped.push({ messageId: p.messageId, reason: 'team replied just now' })
           continue

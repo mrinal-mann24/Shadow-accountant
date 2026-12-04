@@ -70,8 +70,11 @@ describe('isNudgeText and isAutoTouchText', () => {
     expect(isAutoTouchText('Thank you, we have received this. We will update it in the books and let you know if anything is missing.')).toBe(true)
   })
 
-  it('does not take a bare "Noted" or "Thank you" from the team for an automatic message', () => {
-    for (const s of ['Noted', 'Noted.', 'Thank you', 'Thank You.', 'Ok noted', 'Will update you shortly']) {
+  it('recognises the short one-phrase texts (the touches job checks its ledger for these, see confirmTouches)', () => {
+    for (const s of ['Noted', 'Noted.', 'Thank you', 'Thank You.', 'Will check and revert back shortly']) {
+      expect(isAutoTouchText(s), s).toBe(true)
+    }
+    for (const s of ['Ok noted', 'Thank you so much', 'Will update you shortly']) {
       expect(isAutoTouchText(s), s).toBe(false)
     }
   })

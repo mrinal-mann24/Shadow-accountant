@@ -134,7 +134,7 @@ export function stageHit(seg: string): 'iv' | 'demo' | 'pilot' | null {
   const res = [
     /(?:→|->)\s*(Intent verified|Demo completed|Demo conducted|Demo done|Pilot)\b/i,
     /\b(?:stage|status)\b[^.:;]*?\bto\s+(Intent verified|Demo completed|Demo conducted|Pilot)\b/i,
-    /\bmoved to (Pilot|Demo completed|Intent verified)\b/i,
+    /\bmoved to (Pilot|Demo completed|Demo conducted|Intent verified)\b/i,
   ]
   for (const r of res) {
     const m = seg.match(r)

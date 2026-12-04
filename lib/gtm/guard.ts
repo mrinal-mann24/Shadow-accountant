@@ -3,7 +3,8 @@
 import 'server-only'
 import { getCurrentUser } from '@/lib/auth/session'
 import type { AppUser } from '@/lib/auth/types'
-import { GTM_NOT_CONNECTED } from './source'
+import { GtmNotConnectedError, GtmSheetError } from './google'
+import { GTM_AI_LATER } from './source'
 
 export function canUseGtm(user: Pick<AppUser, 'role' | 'viewingAs'> | null): boolean {
   return !!user && !user.viewingAs && (user.role === 'admin' || user.role === 'engineer')
@@ -16,13 +17,15 @@ export async function gtmApiUser(): Promise<{ ok: true; user: AppUser } | { ok: 
   return { ok: true, user }
 }
 
-/** Saving, Chat and Draft until Shadow GTM has a real data source. */
-export function gtmNotConnected(): Response {
-  return Response.json({ error: GTM_NOT_CONNECTED }, { status: 503 })
+/** Chat and Draft, until their AI is built. */
+export function gtmAiLater(): Response {
+  return Response.json({ error: GTM_AI_LATER }, { status: 503 })
 }
 
-/** Maps an unexpected failure to a JSON answer the screen can show. */
+/** Maps a Sheet failure to a JSON answer the screen can show. */
 export function gtmErrorResponse(e: unknown, what: string): Response {
+  if (e instanceof GtmNotConnectedError) return Response.json({ error: e.message }, { status: 503 })
+  if (e instanceof GtmSheetError) return Response.json({ error: e.message }, { status: e.status >= 500 ? 502 : e.status })
   console.error(`[gtm] ${what} failed`, e)
   return Response.json({ error: `Could not ${what}. Please try again.` }, { status: 500 })
 }

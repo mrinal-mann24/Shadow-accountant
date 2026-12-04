@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { claimTouch, emptyLedger, recordResult } from './ledger'
-import { buildAsks, planTouches } from './plan'
+import { buildAsks, confirmTouches, planTouches } from './plan'
 import { FIRST_TOUCH_AFTER_HOURS, FIRST_TOUCH_OFFICE, HOLDING_AFTER_HOURS, HOLDING_OFFICE } from './templates'
 import type { Ledger, SentTouch, TouchLabel, TouchMessage } from './types'
 
@@ -88,6 +88,29 @@ describe('buildAsks', () => {
   it('ignores team messages with no open ask and returns nothing for no client messages', () => {
     expect(buildAsks([msg('t1', 0, 'team'), msg('x', 1, 'touch')])).toEqual([])
     expect(buildAsks([])).toEqual([])
+  })
+})
+
+describe('confirmTouches', () => {
+  const said = (id: string, minute: number, body: string, outgoing: boolean): TouchMessage => ({ ...msg(id, minute, 'touch'), body, outgoing })
+
+  it('a "Thank you" the team typed is a team reply: no automatic "Thank you" on top', () => {
+    const messages = confirmTouches([msg('f1', 0), said('t1', 2, 'Thank you', true)], emptyLedger())
+    expect(messages[1].from).toBe('team')
+    const r = plan({ messages, labels: { f1: 'data' }, nowMinute: 6 })
+    expect(r.planned).toEqual([])
+  })
+
+  it('our own "Thank you" (in the ledger, sent just before) stays ours', () => {
+    const ledger = ledgerWith('f1', { at: iso(OFFICE_BASE, 5), text: FIRST_TOUCH_OFFICE.data })
+    const messages = confirmTouches([msg('f1', 0), said('t1', 5.2, 'Thank you.', true)], ledger)
+    expect(messages[1].from).toBe('touch')
+  })
+
+  it('a client "Noted" is a client message; long and older wording is left as it is', () => {
+    expect(confirmTouches([said('c1', 0, 'Noted', false)], emptyLedger())[0].from).toBe('client')
+    const old = said('o1', 0, 'Thank you, we have received this. We will update it in the books and let you know if anything is missing.', true)
+    expect(confirmTouches([old], emptyLedger())[0].from).toBe('touch')
   })
 })
 

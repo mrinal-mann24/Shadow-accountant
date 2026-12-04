@@ -43,11 +43,11 @@ export function missingNext(l: Pick<Lead, 'status' | 'nextStep' | 'eta'>): strin
 
 export const ownerKey = (l: Pick<Lead, 'owner'>): string => String(l.owner ?? '').trim().toLowerCase()
 
-/** Stage columns: the fixed stages plus any legacy stage found on a lead, placed before Demo completed. */
+/** Stage columns: the fixed stages plus any legacy stage found on a lead, placed before Demo conducted. */
 export function stageColumns(leads: readonly Lead[]): string[] {
   const cols: string[] = [...STAGES]
   for (const l of leads) {
-    if (l.stage && !cols.includes(l.stage)) cols.splice(cols.indexOf('Demo completed'), 0, l.stage)
+    if (l.stage && !cols.includes(l.stage)) cols.splice(cols.indexOf('Demo conducted'), 0, l.stage)
   }
   return cols
 }
@@ -298,7 +298,6 @@ export function normaliseCrmData(raw: unknown): CrmData {
       (w, i) => ({ ...w, id: str(w.id) ?? `wa-${i}`, company: str(w.company) ?? '', label: str(w.label) ?? 'pending read', metrics: obj(w.metrics, {}) }) as CrmData['waSentiment'][number],
     ),
     live: d.live === true,
-    sample: d.sample === true,
     liveError: str(d.liveError),
     snapshot: str(d.snapshot) ?? new Date().toISOString(),
   }

@@ -24,6 +24,8 @@ export type TouchMessage = {
   messageType: string | null
   /** client: from the client side. team: a human team reply. touch: our own automatic message coming back. */
   from: 'client' | 'team' | 'touch'
+  /** Sent from a team number. Set by the store; lets confirmTouches turn a typed "Thank you" back into 'team'. */
+  outgoing?: boolean
 }
 
 /** One automatic message recorded in the ledger. */

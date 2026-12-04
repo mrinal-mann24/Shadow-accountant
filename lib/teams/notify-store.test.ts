@@ -42,7 +42,7 @@ describe('repliedTickets and automatic touches (specs/touches-v1.md)', () => {
     const { db, limits } = fakeDb({
       c1: [
         { message_id: 't1', body: FIRST_TOUCH_OFFICE.query },
-        { message_id: 't2', body: `  ${HOLDING_OFFICE[1].toUpperCase()}  ` },
+        { message_id: 't2', body: `  ${HOLDING_OFFICE[0].toUpperCase()}  ` },
       ],
       c2: [{ message_id: 't3', body: FIRST_TOUCH_AFTER_HOURS }, { message_id: 'r1', body: 'Done, sharing the challan now' }],
       c3: [{ message_id: 'r2', body: 'Will check and revert' }],

@@ -1161,7 +1161,7 @@ describe('automatic touches (specs/touches-v1.md)', () => {
     expect(e.store.rows[0]).toMatchObject({ kind: 'repeat_ask', status: 'open' })
 
     e.store.messages.push(touch('t1', '2026-11-18T12:05:00', FIRST_TOUCH_OFFICE.query))
-    e.store.messages.push(touch('t2', '2026-11-18T12:06:00', HOLDING_OFFICE[2]))
+    e.store.messages.push(touch('t2', '2026-11-18T12:06:00', HOLDING_OFFICE[0]))
     await run(e, { now: new Date(ist('2026-11-18T12:10:00')) })
     expect(ai.team).not.toHaveBeenCalled()
     expect(ai.delivered).not.toHaveBeenCalled()

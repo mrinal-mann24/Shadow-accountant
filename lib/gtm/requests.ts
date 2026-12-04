@@ -4,7 +4,7 @@ import { z } from 'zod'
 import { STAGES } from './constants'
 import { EDITABLE_FIELDS } from './types'
 
-const STATUSES = [...STAGES, 'Demo scheduled'] as const
+const STATUSES = [...STAGES, 'Demo scheduled', 'Demo completed'] as const
 const text = (max: number) => z.string().trim().max(max)
 
 const updatesSchema = z

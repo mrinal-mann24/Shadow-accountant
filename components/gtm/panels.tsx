@@ -31,12 +31,7 @@ export function GtmStatusLine() {
     <div className="anim-rise mb-6 flex flex-wrap items-center gap-x-5 gap-y-3 rounded-2xl border bg-card px-4 py-3">
       <div className="flex min-w-0 items-center gap-2 text-[13px]">
         <span className={cn('size-2 shrink-0 rounded-full', data.live ? 'bg-success' : 'bg-warning')} aria-hidden />
-        {data.sample ? (
-          <span>
-            <b className="font-semibold">Sample data</b>{' '}
-            <span className="text-muted-foreground">Made-up leads to show the screens. Real data is not connected yet; changes stay on this screen until you reload.</span>
-          </span>
-        ) : data.live ? (
+        {data.live ? (
           <span>
             <b className="font-semibold">Live</b> <span className="text-muted-foreground">from the CRM Google Sheet, read {istTime(data.snapshot)}. Edits save to the Sheet.</span>
           </span>
@@ -44,7 +39,7 @@ export function GtmStatusLine() {
           <span>
             <b className="font-semibold">Read-only snapshot</b>{' '}
             <span className="text-muted-foreground">
-              taken {istTime(data.snapshot)}.{data.liveError ? ` Live link failed: ${data.liveError}.` : ' Live editing is off on the CRM app.'}
+              taken {istTime(data.snapshot)}.{data.liveError ? ` Live link failed: ${data.liveError}.` : ' Editing is off.'}
             </span>
           </span>
         )}
@@ -64,7 +59,7 @@ export function GtmStatusLine() {
           <RefreshCw className={cn(refreshing && 'animate-spin motion-reduce:animate-none')} aria-hidden />
           Refresh
         </Button>
-        <Button size="sm" onClick={() => setAddOpen(true)} disabled={!canWrite} title={canWrite ? 'Add a lead' : 'Adding leads is not available on this read-only copy'}>
+        <Button size="sm" onClick={() => setAddOpen(true)} disabled={!canWrite} title={canWrite ? 'Add a lead to the Sheet' : 'Adding leads is not available on this read-only copy'}>
           <Plus aria-hidden />
           Add lead
         </Button>
@@ -112,7 +107,7 @@ function LeadDrawer() {
               <div className="pr-8">
                 <SheetTitle className="text-[20px] tracking-[-0.02em]">{l.brand}</SheetTitle>
                 <SheetDescription className="mt-0.5">
-                  Row {l.row}
+                  Sheet row {l.row}
                   {l.owner ? ` · Owner ${l.owner}` : ' · Unassigned'}
                 </SheetDescription>
               </div>
@@ -327,7 +322,7 @@ function LeadFormDialog() {
         if (form.nextStep.trim()) updates['Next step'] = form.nextStep.trim()
         if (form.pendingWith.trim()) updates['Pending with'] = form.pendingWith.trim()
         if (form.eta) updates.ETA = formatEta(form.eta)
-        if (await createLead({ firm: name, updates, etaIso: form.eta || undefined, note: note.trim(), leadSource: source.trim() || undefined })) close()
+        if (await createLead({ firm: name, updates, note: note.trim(), leadSource: source.trim() || undefined })) close()
       }
     } finally {
       setBusy(false)
@@ -342,8 +337,8 @@ function LeadFormDialog() {
             <DialogTitle>{l ? `Edit ${l.brand}` : 'Add lead'}</DialogTitle>
             <DialogDescription>
               {l
-                ? `The note is added to this lead's history with today's date and your name.`
-                : 'Adds a new lead. Owner defaults to Gagan.'}
+                ? `Saves to Sheet row ${l.row}. The note goes at the top of Latest update with today's date and your name.`
+                : 'Adds a new row to the Sheet, or updates the row if the firm is already there. Owner defaults to Gagan.'}
             </DialogDescription>
           </DialogHeader>
           {!l && (

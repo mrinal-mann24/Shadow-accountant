@@ -19,7 +19,6 @@ import {
 } from './logic'
 import { parseChatRequest, parseDraftRequest, parseUpdateRequest, VALIDATED_FIELDS, ALL_EDITABLE_FIELDS } from './requests'
 import { buildSheets, computeWeekly, makeXlsx, parseNoteDate, stageHit, weekNo } from './weekly'
-import { SAMPLE_CRM } from './sample'
 import type { Lead } from './types'
 
 function lead(p: Partial<Lead> & { row: number; brand: string }): Lead {
@@ -84,9 +83,9 @@ describe('filters and options', () => {
     const extra = [...leads, lead({ row: 9, brand: 'Z', owner: 'Anita' })]
     expect(ownerOptions(extra).map((o) => o.value)).toEqual(['', 'raghav', 'gagan', 'anita', '__none'])
   })
-  it('adds legacy stages before Demo completed', () => {
+  it('adds legacy stages before Demo conducted', () => {
     const cols = stageColumns([lead({ row: 2, brand: 'X', stage: 'Demo scheduled' })])
-    expect(cols.indexOf('Demo scheduled')).toBe(cols.indexOf('Demo completed') - 1)
+    expect(cols.indexOf('Demo scheduled')).toBe(cols.indexOf('Demo conducted') - 1)
   })
 })
 
@@ -218,24 +217,5 @@ describe('weekly', () => {
   it('writes a zip-signed xlsx', () => {
     const bytes = makeXlsx(buildSheets(computeWeekly({ leads: [] }, TODAY), {}))
     expect([bytes[0], bytes[1]]).toEqual([0x50, 0x4b]) // "PK"
-  })
-})
-
-describe('sample data', () => {
-  it('fills every screen and is clearly marked as sample', () => {
-    const d = normaliseCrmData({ ...SAMPLE_CRM, sample: true })
-    expect(d.sample).toBe(true)
-    expect(d.live).toBe(false)
-    expect(d.leads.length).toBeGreaterThan(8)
-    expect(d.partners.length).toBeGreaterThan(0)
-    expect(d.nonRestaurant.length).toBeGreaterThan(0)
-    expect(d.waSentiment.length).toBeGreaterThan(0)
-    expect(d.leads.every((l) => l.brand.startsWith('Sample'))).toBe(true)
-    expect(new Set(d.leads.map((l) => l.row)).size).toBe(d.leads.length)
-  })
-  it('gives the Weekly page dated events', () => {
-    const r = computeWeekly(normaliseCrmData(SAMPLE_CRM), '2026-12-04')
-    expect(r.events.some((e) => e.type === 'pilot')).toBe(true)
-    expect(r.events.some((e) => e.type === 'demo')).toBe(true)
   })
 })

@@ -1,7 +1,7 @@
 // Shadow GTM: the Restaurant Neo CRM (Raghav's sales pipeline) shown inside Shadow for Admins and Engineers.
-// Shadow GTM replaces Raghav's CRM app (one screen, not two). Where its data comes from is not decided yet
-// (lib/gtm/source.ts); until then the pages show sample data. These types keep the shape the CRM used, and
-// normaliseCrmData() fills the arrays and objects the screens rely on.
+// Shadow GTM replaces Raghav's CRM app (one screen, not two). Its data is the "Restaurant Neo CRM (master)" Google
+// Sheet, read and written directly (lib/gtm/source.ts, google.ts, sheet-read.ts, sheet-write.ts). These types keep
+// the shape the CRM app used, so the screens did not change.
 
 export type TimelineItem = { text: string; time: string; source: string }
 export type TimelineEntry = { date: string | null; who: string[]; channels: string[]; items: TimelineItem[]; next: string[] }
@@ -126,8 +126,6 @@ export type CrmData = {
   nonRestaurant: NonRestaurantFirm[]
   waSentiment: WaSentiment[]
   live: boolean
-  /** Made-up sample data (lib/gtm/sample.ts): edits stay on screen only. */
-  sample: boolean
   liveError?: string
   snapshot: string
 }
