@@ -3,7 +3,7 @@ import type { AppUser } from '@/lib/auth/types'
 
 export type NavIcon =
   | 'home' | 'clients' | 'tickets' | 'ask' | 'team' | 'assignment' | 'users' | 'system'
-  | 'board' | 'funnel' | 'weekly' | 'likely' | 'partners' | 'nonrest' | 'chat' | 'sentiment' | 'stages'
+  | 'board' | 'funnel' | 'weekly' | 'likely' | 'partners' | 'nonrest' | 'social' | 'chat' | 'sentiment' | 'stages'
 export type NavItem = { href: string; label: string; icon: NavIcon }
 
 /** Shadow OPS is the VA practice (the main app). Shadow GTM is the restaurant sales CRM, for Admins and Engineers. */
@@ -17,6 +17,7 @@ const GTM: NavItem[] = [
   { href: '/gtm/likely', label: 'Likely to convert', icon: 'likely' },
   { href: '/gtm/partners', label: 'Channel partners', icon: 'partners' },
   { href: '/gtm/non-restaurant', label: 'Non-restaurant', icon: 'nonrest' },
+  { href: '/gtm/social', label: 'Social agitation', icon: 'social' },
   { href: '/gtm/chat', label: 'Chat', icon: 'chat' },
   { href: '/gtm/sentiment', label: 'Sentiment', icon: 'sentiment' },
   { href: '/gtm/stages', label: 'Stage guide', icon: 'stages' },

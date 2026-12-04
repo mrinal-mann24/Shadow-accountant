@@ -88,7 +88,19 @@ const LEADS: Record<string, string>[] = [
 ]
 
 const PARTNERS: Record<string, string>[] = [
-  { Name: 'Asha Testpartner (Example Org)', Terms: 'Rs 10,000 per onboarded lead', 'Latest update': 'Sent two more names', Contact: 'not mapped' },
+  {
+    Name: 'Asha Testpartner (Example Org)',
+    Type: 'Consultant',
+    Contact: '+91 90000 00000',
+    Link: 'https://example.com/asha',
+    Terms: 'Rs 10,000 per onboarded lead',
+    Status: 'Active',
+    'Latest update': 'Sent two more names',
+    Stage: 'Referring',
+    'Next step': 'Call on Monday',
+    ETA: '8-Dec-26',
+    Owner: 'Raghav',
+  },
   { Name: 'Ravi Sample', Terms: '₹15,000 flat', 'Lead match': 'Delta | nothing here' },
   { Name: '', Terms: 'Rs 5,000' },
 ]
@@ -127,11 +139,41 @@ const NON_REST: Record<string, string>[] = [
   { Firm: '', Segment: 'Ignored' },
 ]
 
+const SOCIAL_HEAD = [
+  'Brand name', 'No. of outlets', 'What is the problem', 'What we offer', 'How we reached', 'Where is it pending', 'Last update', 'Status',
+  'Person/handle', 'Platform', 'Post URL', 'City', 'Jev verdict', 'Jev confidence', 'Drip channel', 'Drip step 1 due', 'In main CRM?', 'Post date', 'Added on',
+]
+const SOCIAL: Record<string, string>[] = [
+  {
+    'Brand name': 'Omega Cafe',
+    'No. of outlets': '6',
+    'What is the problem': 'Aggregator payouts do not match',
+    'What we offer': 'Daily payout recon',
+    'How we reached': 'LinkedIn DM',
+    'Where is it pending': 'Founder reply',
+    'Last update': 'DM sent 2 Dec',
+    Status: 'Reached out',
+    'Person/handle': '@omega_founder',
+    Platform: 'LinkedIn',
+    'Post URL': 'https://example.com/post/1',
+    City: 'Bengaluru',
+    'Jev verdict': 'Good fit',
+    'Jev confidence': 'High',
+    'Drip channel': 'LinkedIn',
+    'Drip step 1 due': '5-Dec-26',
+    'In main CRM?': 'No',
+    'Post date': '1-Dec-26',
+    'Added on': '2-Dec-26',
+  },
+  { 'Brand name': '', Status: 'Ignored' },
+]
+
 const TABS: SheetTabs = {
   leads: grid(LEAD_HEAD, LEADS),
   partners: grid(PARTNER_HEAD, PARTNERS),
   sentiment: grid(SENT_HEAD, SENTIMENT),
   nonRestaurant: grid(NR_HEAD, NON_REST),
+  social: grid(SOCIAL_HEAD, SOCIAL),
 }
 
 const data = crmFromSheet(TABS, NOW)
@@ -139,7 +181,7 @@ const byBrand = (b: string) => data.leads.find((l) => l.brand === b)!
 
 describe('crmFromSheet: shape', () => {
   it('exports the tab names', () => {
-    expect(TAB_NAMES).toEqual({ leads: 'Sheet1', partners: 'Channel partners', sentiment: 'Sentiment', nonRestaurant: 'Non-Restaurant funnel' })
+    expect(TAB_NAMES).toEqual({ leads: 'Sheet1', partners: 'Channel partners', sentiment: 'Sentiment', nonRestaurant: 'Non-Restaurant funnel', social: 'Social agitation' })
   })
 
   it('marks the data live, with the snapshot time', () => {
@@ -360,11 +402,25 @@ describe('score', () => {
 })
 
 describe('channel partners', () => {
-  it('maps name, org, terms, rate and update, skipping blank names and the contact', () => {
+  it('maps every Channel partners column it shows, skipping blank names', () => {
     expect(data.partners.map((p) => p.name)).toEqual(['Asha Testpartner', 'Ravi Sample'])
     const asha = data.partners[0]
-    expect(asha).toMatchObject({ org: 'Example Org', terms: 'Rs 10,000 per onboarded lead', rate: 10000, update: 'Sent two more names', flags: [] })
-    expect(JSON.stringify(asha)).not.toContain('not mapped')
+    expect(asha).toMatchObject({
+      org: 'Example Org',
+      type: 'Consultant',
+      contact: '+91 90000 00000',
+      link: 'https://example.com/asha',
+      status: 'Active',
+      stage: 'Referring',
+      nextStep: 'Call on Monday',
+      eta: '8-Dec-26',
+      owner: 'Raghav',
+      terms: 'Rs 10,000 per onboarded lead',
+      rate: 10000,
+      update: 'Sent two more names',
+      flags: [],
+    })
+    expect(data.partners[1]).not.toHaveProperty('contact')
     expect(data.partners[1].rate).toBe(15000)
   })
 
@@ -458,5 +514,37 @@ describe('sentiment', () => {
 describe('non-restaurant funnel', () => {
   it('maps the tab 1:1 and skips blank firms', () => {
     expect(data.nonRestaurant).toEqual([{ firm: 'Kappa Retail', segment: 'Retail', status: 'Evaluating', needs: 'GST filing', eta: '10-Dec-26', update: 'Quote shared' }])
+  })
+})
+
+describe('social agitation', () => {
+  it('maps each brand row and skips rows with no brand name', () => {
+    expect(data.social).toEqual([
+      {
+        brand: 'Omega Cafe',
+        outlets: '6',
+        problem: 'Aggregator payouts do not match',
+        offer: 'Daily payout recon',
+        howReached: 'LinkedIn DM',
+        pendingAt: 'Founder reply',
+        lastUpdate: 'DM sent 2 Dec',
+        status: 'Reached out',
+        handle: '@omega_founder',
+        platform: 'LinkedIn',
+        postUrl: 'https://example.com/post/1',
+        city: 'Bengaluru',
+        verdict: 'Good fit',
+        verdictConf: 'High',
+        dripChannel: 'LinkedIn',
+        dripDue: '5-Dec-26',
+        inMainCrm: 'No',
+        postDate: '1-Dec-26',
+        addedOn: '2-Dec-26',
+      },
+    ])
+  })
+
+  it('gives an empty list when the tab is missing', () => {
+    expect(crmFromSheet({ leads: TABS.leads, partners: [], sentiment: [], nonRestaurant: [] }, NOW).social).toEqual([])
   })
 })

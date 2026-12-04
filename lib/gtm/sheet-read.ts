@@ -4,13 +4,13 @@
 // Columns are found by header name (trimmed, case-insensitive), never by letter, so moving a column is safe.
 import { STATUS_TO_BUCKET } from './constants'
 import { todayIst } from './logic'
-import type { CrmData, Lead, NonRestaurantFirm, Partner, ReferralRow, Sentiment, TimelineEntry, TimelineItem, WaMetrics, WaSentiment } from './types'
+import type { CrmData, Lead, NonRestaurantFirm, Partner, ReferralRow, Sentiment, SocialPost, TimelineEntry, TimelineItem, WaMetrics, WaSentiment } from './types'
 import { brandKey, fmtShort, parseNoteDate, stageHit } from './weekly'
 
-export const TAB_NAMES = { leads: 'Sheet1', partners: 'Channel partners', sentiment: 'Sentiment', nonRestaurant: 'Non-Restaurant funnel' } as const
+export const TAB_NAMES = { leads: 'Sheet1', partners: 'Channel partners', sentiment: 'Sentiment', nonRestaurant: 'Non-Restaurant funnel', social: 'Social agitation' } as const
 
 /** Raw tab grids, each including its header row (Sheet row 1). */
-export type SheetTabs = { leads: string[][]; partners: string[][]; sentiment: string[][]; nonRestaurant: string[][] }
+export type SheetTabs = { leads: string[][]; partners: string[][]; sentiment: string[][]; nonRestaurant: string[][]; social?: string[][] }
 
 /* ---------- grid access ---------- */
 
@@ -404,7 +404,23 @@ function partnerRows(grid: unknown): PartnerRef[] {
     const org = raw.match(/\(([^)]+)\)/)?.[1]?.trim()
     const name = raw.replace(/\s*\([^)]*\)\s*/g, ' ').trim() || raw
     const terms = r.get('Terms')
-    const partner: Partner = compact({ name, org: opt(org ?? ''), terms: opt(terms), rate: parseRupees(terms), update: opt(r.get('Latest update')), flags: [], referralList: [] })
+    const partner: Partner = compact({
+      name,
+      org: opt(org ?? ''),
+      type: opt(r.get('Type')),
+      contact: opt(r.get('Contact')),
+      link: opt(r.get('Link')),
+      status: opt(r.get('Status')),
+      stage: opt(r.get('Stage')),
+      nextStep: opt(r.get('Next step')),
+      eta: opt(r.get('ETA')),
+      owner: opt(r.get('Owner')),
+      terms: opt(terms),
+      rate: parseRupees(terms),
+      update: opt(r.get('Latest update')),
+      flags: [],
+      referralList: [],
+    })
     const keys = r
       .get('Lead match')
       .split('|')
@@ -525,6 +541,38 @@ function nonRestaurantRows(grid: unknown): NonRestaurantFirm[] {
   return out
 }
 
+function socialRows(grid: unknown): SocialPost[] {
+  const out: SocialPost[] = []
+  for (const r of table(grid).rows) {
+    const brand = r.get('Brand name')
+    if (!brand) continue
+    out.push(
+      compact({
+        brand,
+        outlets: opt(r.get('No. of outlets')),
+        problem: opt(r.get('What is the problem')),
+        offer: opt(r.get('What we offer')),
+        howReached: opt(r.get('How we reached')),
+        pendingAt: opt(r.get('Where is it pending')),
+        lastUpdate: opt(r.get('Last update')),
+        status: opt(r.get('Status')),
+        handle: opt(r.get('Person/handle')),
+        platform: opt(r.get('Platform')),
+        postUrl: opt(r.get('Post URL')),
+        city: opt(r.get('City')),
+        verdict: opt(r.get('Jev verdict')),
+        verdictConf: opt(r.get('Jev confidence')),
+        dripChannel: opt(r.get('Drip channel')),
+        dripDue: opt(r.get('Drip step 1 due')),
+        inMainCrm: opt(r.get('In main CRM?')),
+        postDate: opt(r.get('Post date')),
+        addedOn: opt(r.get('Added on')),
+      }),
+    )
+  }
+  return out
+}
+
 /** The Sheet's tabs as CrmData. Throws when Sheet1 has no Firm or Status header; other missing tabs give empty lists. */
 export function crmFromSheet(tabs: SheetTabs, now: Date): CrmData {
   const today = todayIst(now.getTime())
@@ -542,6 +590,7 @@ export function crmFromSheet(tabs: SheetTabs, now: Date): CrmData {
     partners,
     nonRestaurant: nonRestaurantRows(tabs?.nonRestaurant),
     waSentiment,
+    social: socialRows(tabs?.social),
     live: true,
     snapshot: now.toISOString(),
   }

@@ -10,8 +10,8 @@ import type { CrmData } from './types'
 export const GTM_AI_LATER = 'Chat and Draft are not switched on yet in Shadow GTM. The rest of the CRM works on the live Sheet.'
 
 export async function getGtmData(): Promise<CrmData> {
-  const [leads, partners, sentiment, nonRestaurant] = await readTabs([TAB_NAMES.leads, TAB_NAMES.partners, TAB_NAMES.sentiment, TAB_NAMES.nonRestaurant])
-  return crmFromSheet({ leads, partners, sentiment, nonRestaurant }, new Date())
+  const [leads, partners, sentiment, nonRestaurant, social] = await readTabs([TAB_NAMES.leads, TAB_NAMES.partners, TAB_NAMES.sentiment, TAB_NAMES.nonRestaurant, TAB_NAMES.social])
+  return crmFromSheet({ leads, partners, sentiment, nonRestaurant, social }, new Date())
 }
 
 /** Sheet1 as a raw grid (header row first), read fresh just before a write. */

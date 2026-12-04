@@ -1,12 +1,12 @@
 'use client'
-// Shadow GTM pages other than Kanban, Weekly and Chat: Funnel, Likely to convert, Channel partners, Non-restaurant,
+// Shadow GTM pages other than Kanban, Weekly and Chat: Funnel, Likely to convert, Channel partners, Non-restaurant, Social agitation,
 // Sentiment and the Stage guide. Same counting rules as Raghav's CRM (lib/gtm/logic.ts).
 import { useEffect, useMemo, useState } from 'react'
 import { ChevronDown } from 'lucide-react'
 import { EmptyState } from '@/components/admin/states'
 import { APPENDIX, PATHS, PATH_DESC, SCORE_RUBRIC, SENTIMENT_COLUMNS } from '@/lib/gtm/constants'
 import { boardColumns, funnelStats, isOverdue, partnerSummary, rupees } from '@/lib/gtm/logic'
-import type { Lead, Partner, WaMetrics, WaSentiment } from '@/lib/gtm/types'
+import type { Lead, Partner, SocialPost, WaMetrics, WaSentiment } from '@/lib/gtm/types'
 import { cn } from '@/lib/utils'
 import { FiltersBar, ModeBar, useFilteredLeads } from './board'
 import { useGtm } from './provider'
@@ -230,7 +230,13 @@ function PartnerCard({ partner: p }: { partner: Partner }) {
           {p.name} {p.org && <span className="font-normal text-muted-foreground">· {p.org}</span>}
         </>
       }
-      action={p.terms ? <Pill tone="blue">{p.terms}</Pill> : undefined}
+      action={
+        p.terms ? (
+          <Pill tone="blue" className="h-auto max-w-full shrink rounded-lg py-0.5 whitespace-normal">
+            {p.terms}
+          </Pill>
+        ) : undefined
+      }
     >
       <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
         <Kpi label="Leads in CRM" value={s.leads.length} />
@@ -238,6 +244,7 @@ function PartnerCard({ partner: p }: { partner: Partner }) {
         <Kpi label="Earned (connected)" value={s.earned.length} tone="success" />
         <Kpi label="Owed" value={rupees(s.owed)} hint={`Paid ${rupees(p.paid)}`} />
       </div>
+      <PartnerDetails partner={p} />
       {p.owedNote && <p className="mt-3 text-[13px]">{p.owedNote}</p>}
       {p.update && <p className="mt-1 text-[13px] text-muted-foreground">Latest: {p.update}</p>}
       {s.leads.length > 0 && (
@@ -284,6 +291,30 @@ function PartnerCard({ partner: p }: { partner: Partner }) {
         </div>
       )}
     </Card>
+  )
+}
+
+/** The Channel partners tab columns: who the partner is, where the relationship stands and what happens next. */
+function PartnerDetails({ partner: p }: { partner: Partner }) {
+  const rows: [string, React.ReactNode][] = []
+  if (p.type) rows.push(['Type', p.type])
+  if (p.status) rows.push(['Status', p.status])
+  if (p.stage) rows.push(['Stage', p.stage])
+  if (p.contact) rows.push(['Contact', p.contact])
+  if (p.link) rows.push(['Link', <Linkify key="link" text={p.link} />])
+  if (p.nextStep) rows.push(['Next step', p.nextStep])
+  if (p.eta) rows.push(['ETA', p.eta])
+  if (p.owner) rows.push(['Owner', p.owner])
+  if (!rows.length) return null
+  return (
+    <dl className="mt-4 grid grid-cols-[90px_1fr] gap-x-3 gap-y-1.5 text-[13px] md:grid-cols-[90px_1fr_90px_1fr]">
+      {rows.map(([k, v]) => (
+        <div key={k} className="contents">
+          <dt className="text-muted-foreground">{k}</dt>
+          <dd className="min-w-0 break-words">{v}</dd>
+        </div>
+      ))}
+    </dl>
   )
 }
 
@@ -356,6 +387,69 @@ export function NonRestaurantView() {
         <EmptyState>No non-restaurant firms in the CRM.</EmptyState>
       )}
     </div>
+  )
+}
+
+
+/* ---------------- Social agitation ---------------- */
+
+/** The Sheet's "Social agitation" tab: brands that complained in public, and our outreach to each. */
+export function SocialView() {
+  const { data } = useGtm()
+  const posts = data.social
+  const inCrm = posts.filter((p) => /^y/i.test(p.inMainCrm ?? '')).length
+  return (
+    <div className="flex flex-col gap-5">
+      <GtmTitle
+        title="Social agitation"
+        description={`Restaurant brands that posted about an accounting or reconciliation problem, and how we reached out. ${posts.length} brands, ${inCrm} also on the main board.`}
+      />
+      {posts.length ? (
+        <div className="grid gap-4 xl:grid-cols-2">
+          {posts.map((p, i) => (
+            <SocialCard key={`${p.brand}-${i}`} post={p} />
+          ))}
+        </div>
+      ) : (
+        <EmptyState>No brands in the Social agitation tab.</EmptyState>
+      )}
+    </div>
+  )
+}
+
+function SocialCard({ post: p }: { post: SocialPost }) {
+  const outlets = p.outlets && (/^\d+$/.test(p.outlets) ? `${p.outlets} outlets` : p.outlets)
+  const sub = [outlets, p.city, p.platform].filter(Boolean).join(' · ')
+  const rows: [string, React.ReactNode][] = []
+  if (p.handle) rows.push(['Person', p.handle])
+  if (p.problem) rows.push(['Problem', p.problem])
+  if (p.offer) rows.push(['What we offer', p.offer])
+  if (p.howReached) rows.push(['How we reached', p.howReached])
+  if (p.pendingAt) rows.push(['Pending at', p.pendingAt])
+  if (p.lastUpdate) rows.push(['Last update', p.lastUpdate])
+  if (p.verdict) rows.push(['Jev verdict', [p.verdict, p.verdictConf && `(${p.verdictConf})`].filter(Boolean).join(' ')])
+  if (p.dripChannel || p.dripDue) rows.push(['Drip', [p.dripChannel, p.dripDue && `step 1 due ${p.dripDue}`].filter(Boolean).join(', ')])
+  if (p.inMainCrm) rows.push(['On main board', p.inMainCrm])
+  if (p.postDate || p.addedOn) rows.push(['Dates', [p.postDate && `posted ${p.postDate}`, p.addedOn && `added ${p.addedOn}`].filter(Boolean).join(', ')])
+  if (p.postUrl) rows.push(['Post', <Linkify key="url" text={p.postUrl} />])
+  return (
+    <Card
+      title={
+        <>
+          {p.brand} {sub && <span className="font-normal text-muted-foreground">· {sub}</span>}
+        </>
+      }
+      action={p.status ? <Pill tone="blue">{p.status}</Pill> : undefined}
+    >
+      <dl className="grid grid-cols-[110px_1fr] gap-x-3 gap-y-2 text-[13px]">
+        {rows.map(([k, v]) => (
+          <div key={k} className="contents">
+            <dt className="text-muted-foreground">{k}</dt>
+            <dd className="min-w-0 break-words">{v}</dd>
+          </div>
+        ))}
+      </dl>
+    </Card>
   )
 }
 

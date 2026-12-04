@@ -24,7 +24,7 @@ describe('navForUser', () => {
 describe('Shadow GTM', () => {
   it('only Admins and Engineers get the GTM pages', () => {
     expect(gtmNavForUser({ ...base, role: 'admin' })?.[0].href).toBe('/gtm/board')
-    expect(gtmNavForUser({ ...base, role: 'engineer' })).toHaveLength(9)
+    expect(gtmNavForUser({ ...base, role: 'engineer' })).toHaveLength(10)
     expect(gtmNavForUser(base)).toBeNull()
     expect(gtmNavForUser({ ...base, role: 'intern' })).toBeNull()
   })

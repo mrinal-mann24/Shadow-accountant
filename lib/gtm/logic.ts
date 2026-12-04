@@ -297,6 +297,7 @@ export function normaliseCrmData(raw: unknown): CrmData {
     waSentiment: arr<Record<string, unknown>>(d.waSentiment).map(
       (w, i) => ({ ...w, id: str(w.id) ?? `wa-${i}`, company: str(w.company) ?? '', label: str(w.label) ?? 'pending read', metrics: obj(w.metrics, {}) }) as CrmData['waSentiment'][number],
     ),
+    social: arr<Record<string, unknown>>(d.social).map((s) => ({ ...s, brand: str(s.brand) ?? '' }) as CrmData['social'][number]),
     live: d.live === true,
     liveError: str(d.liveError),
     snapshot: str(d.snapshot) ?? new Date().toISOString(),

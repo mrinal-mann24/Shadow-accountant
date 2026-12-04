@@ -61,6 +61,15 @@ export type ReferralRow = { n?: string | number; brand?: string; outlets?: strin
 export type Partner = {
   name: string
   org?: string
+  /** Channel partners tab columns shown on the partner card. */
+  type?: string
+  contact?: string
+  link?: string
+  status?: string
+  stage?: string
+  nextStep?: string
+  eta?: string
+  owner?: string
   terms?: string
   rate?: number
   paid?: number
@@ -84,6 +93,29 @@ export type NonRestaurantFirm = {
   eta?: string
   update?: string
   source?: string
+}
+
+/** One row of the Sheet's "Social agitation" tab: a brand that posted a complaint, and how we reached out. */
+export type SocialPost = {
+  brand: string
+  outlets?: string
+  problem?: string
+  offer?: string
+  howReached?: string
+  pendingAt?: string
+  lastUpdate?: string
+  status?: string
+  handle?: string
+  platform?: string
+  postUrl?: string
+  city?: string
+  verdict?: string
+  verdictConf?: string
+  dripChannel?: string
+  dripDue?: string
+  inMainCrm?: string
+  postDate?: string
+  addedOn?: string
 }
 
 export type WaMetrics = {
@@ -125,6 +157,7 @@ export type CrmData = {
   partners: Partner[]
   nonRestaurant: NonRestaurantFirm[]
   waSentiment: WaSentiment[]
+  social: SocialPost[]
   live: boolean
   liveError?: string
   snapshot: string

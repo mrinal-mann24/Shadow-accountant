@@ -2,12 +2,12 @@ import type { Metadata } from 'next'
 import { notFound, redirect } from 'next/navigation'
 import { BoardView } from '@/components/gtm/board'
 import { ChatView } from '@/components/gtm/chat'
-import { FunnelView, LikelyView, NonRestaurantView, PartnersView, SentimentView, StagesView } from '@/components/gtm/views'
+import { FunnelView, LikelyView, NonRestaurantView, PartnersView, SentimentView, SocialView, StagesView } from '@/components/gtm/views'
 import { WeeklyView } from '@/components/gtm/weekly'
 import { requireUser } from '@/lib/auth/session'
 import { canUseGtm } from '@/lib/gtm/guard'
 
-// One route for the nine Shadow GTM pages (the sidebar links in components/shell/nav.ts). The data comes from the
+// One route for the ten Shadow GTM pages (the sidebar links in components/shell/nav.ts). The data comes from the
 // GTM layout, so switching pages does not reload the CRM.
 const VIEWS: Record<string, { title: string; View: () => React.ReactNode }> = {
   board: { title: 'Kanban', View: BoardView },
@@ -16,6 +16,7 @@ const VIEWS: Record<string, { title: string; View: () => React.ReactNode }> = {
   likely: { title: 'Likely to convert', View: LikelyView },
   partners: { title: 'Channel partners', View: PartnersView },
   'non-restaurant': { title: 'Non-restaurant', View: NonRestaurantView },
+  social: { title: 'Social agitation', View: SocialView },
   chat: { title: 'Chat', View: ChatView },
   sentiment: { title: 'Sentiment', View: SentimentView },
   stages: { title: 'Stage guide', View: StagesView },
