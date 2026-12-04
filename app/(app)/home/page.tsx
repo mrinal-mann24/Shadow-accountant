@@ -15,7 +15,15 @@ import { TicketList } from '@/components/accountant/ticket-list'
 import { ActivityFeed } from '@/components/accountant/activity-feed'
 import { FollowUpsDueList } from '@/components/accountant/follow-ups'
 import { EmptyState, HealthValue, KpiCard, Section } from '@/components/accountant/ui'
-import { countOverdue, greeting, homeNudge, istDateLine } from '@/components/home/logic'
+import {
+  countOverdue,
+  greeting,
+  HOME_WINDOW_DAYS,
+  homeNudge,
+  homeWindowStart,
+  istDateLine,
+  needsYouNow,
+} from '@/components/home/logic'
 import { requireUser } from '@/lib/auth/session'
 import type { AppUser } from '@/lib/auth/types'
 import { getClientBucket } from '@/lib/buckets'
@@ -33,10 +41,10 @@ export const maxDuration = 60
 const FOLLOW_UPS_SHOWN = 8
 const FOLLOW_UPS_COUNTED = 50
 
-/** Fails soft (null) while the follow_ups table is not there yet. */
-async function loadDueFollowUps(user: AppUser): Promise<FollowUpView[] | null> {
+/** Fails soft (null) while the follow_ups table is not there yet. Only items due inside the Home window. */
+async function loadDueFollowUps(user: AppUser, now: Date): Promise<FollowUpView[] | null> {
   try {
-    return await listDueFollowUps(user, { limit: FOLLOW_UPS_COUNTED })
+    return await listDueFollowUps(user, { limit: FOLLOW_UPS_COUNTED, now, since: homeWindowStart(now) })
   } catch (e) {
     console.error('[home] follow-ups load failed', e)
     return null
@@ -57,12 +65,16 @@ export default async function HomePage() {
     listClients(user, { status: 'all' }),
     listConversations(user, { status: 'open' }),
     listRecentActivity(user, { sinceHours: 24, limit: 40, clientOnly: true }),
-    loadDueFollowUps(user),
+    loadDueFollowUps(user, now),
   ])
   const buckets = new Map(await Promise.all(clients.map(async (c) => [c.id, await getClientBucket(c.id)] as const)))
-  // Home works the team's own queue: tickets waiting on a client are counted apart (Tickets, "Waiting on client").
-  const ourTickets = openTickets.filter((t) => waitingSide(t) === 'us')
-  const onClient = openTickets.length - ourTickets.length
+  // Home works the team's own queue for this week: the client spoke last, inside the Home window. Everything else
+  // (waiting on a client, our reply last, quiet for longer) stays on the Tickets page.
+  const ourTickets = needsYouNow(
+    openTickets.filter((t) => waitingSide(t) === 'us'),
+    now,
+  )
+  const onTickets = openTickets.length - ourTickets.length
   const kpis = computeHomeKpis(clients, ourTickets)
   // Same rule as the Clients page: active HubSpot deals, subgroups counted inside their main group.
   const myClientGroups = groupClients(allClients).clients
@@ -110,14 +122,18 @@ export default async function HomePage() {
         <KpiCard
           label="Waiting on us"
           value={kpis.openTickets}
-          hint={onClient > 0 ? `Open tickets. ${onClient} more waiting on clients` : 'Open tickets across your clients'}
+          hint={
+            onTickets > 0
+              ? `Client waiting, last ${HOME_WINDOW_DAYS} days. ${onTickets} more on Tickets`
+              : `Client waiting, last ${HOME_WINDOW_DAYS} days`
+          }
           href="/tickets"
           className="anim-d2"
         />
         <KpiCard
           label="SLA breached"
           value={kpis.slaBreached}
-          hint="Open tickets past SLA"
+          hint={`Past SLA, last ${HOME_WINDOW_DAYS} days`}
           alert={kpis.slaBreached > 0}
           href="/tickets"
           className="anim-d3"
@@ -165,14 +181,18 @@ export default async function HomePage() {
             </Link>
           }
         >
-          <p className="mb-3 -mt-2 text-[13px] text-muted-foreground">Most urgent first: SLA breached, then longest client wait.</p>
-          <TicketList tickets={tickets} now={now} readOnlyNote={ticketReadOnlyNote(user)} emptyText="No open tickets. Nice work." />
+          <p className="mb-3 -mt-2 text-[13px] text-muted-foreground">
+            Client spoke last, in the last {HOME_WINDOW_DAYS} days. Most urgent first: SLA breached, then longest wait.
+          </p>
+          <TicketList tickets={tickets} now={now} readOnlyNote={ticketReadOnlyNote(user)} emptyText="No client is waiting this week. Older tickets are on Tickets." />
         </Section>
 
         <div className="flex min-w-0 flex-col gap-4">
           <div id="follow-ups" className="scroll-mt-6">
             <Section title="Follow-ups due" className="anim-d4">
-              <p className="mb-3 -mt-2 text-[13px] text-muted-foreground">Promises our team made, documents to chase, repeat asks.</p>
+              <p className="mb-3 -mt-2 text-[13px] text-muted-foreground">
+                This week&apos;s promises, document chases and repeat asks. Older ones are on the client page.
+              </p>
               <FollowUpsDueList items={dueFollowUps?.slice(0, FOLLOW_UPS_SHOWN) ?? null} nowIso={now.toISOString()} />
               {followUpsDue !== null && followUpsDue > FOLLOW_UPS_SHOWN && (
                 <p className="mt-3 text-xs text-muted-foreground">

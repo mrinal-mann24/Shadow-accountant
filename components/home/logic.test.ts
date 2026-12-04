@@ -1,5 +1,39 @@
 import { describe, expect, it } from 'vitest'
-import { countOverdue, greeting, homeNudge, istDateLine } from './logic'
+import { countOverdue, greeting, homeNudge, homeWindowStart, istDateLine, needsYouNow } from './logic'
+
+describe('homeWindowStart', () => {
+  it('is 00:00 IST six days before today (IST), even when UTC is still the previous day', () => {
+    const start = '2026-11-27T18:30:00.000Z' // 28 Nov 00:00 IST
+    expect(homeWindowStart(new Date('2026-12-04T05:30:00Z')).toISOString()).toBe(start) // 4 Dec 11:00 IST
+    expect(homeWindowStart(new Date('2026-12-03T20:00:00Z')).toISOString()).toBe(start) // 4 Dec 01:30 IST
+    expect(homeWindowStart(new Date('2026-12-04T18:29:00Z')).toISOString()).toBe(start) // 4 Dec 23:59 IST
+  })
+  it('crosses month and year ends', () => {
+    expect(homeWindowStart(new Date('2027-01-03T05:30:00Z')).toISOString()).toBe('2026-12-27T18:30:00.000Z') // 28 Dec
+  })
+})
+
+describe('needsYouNow', () => {
+  it('keeps tickets where the client spoke last inside the window', () => {
+    const now = new Date('2026-12-04T05:30:00Z')
+    const t = (id: string, lastMessageDirection: string | null, lastMessageAt: string) => ({
+      id,
+      lastMessageDirection,
+      lastMessageAt,
+    })
+    const out = needsYouNow(
+      [
+        t('edge', 'incoming', '2026-11-27T18:30:00.000Z'),
+        t('old', 'incoming', '2026-11-27T18:29:59.000Z'),
+        t('ours', 'outgoing', '2026-12-04T05:00:00.000Z'),
+        t('none', null, '2026-12-04T05:00:00.000Z'),
+        t('today', 'incoming', '2026-12-04T05:00:00.000Z'),
+      ],
+      now,
+    )
+    expect(out.map((x) => x.id)).toEqual(['edge', 'today'])
+  })
+})
 
 describe('istDateLine', () => {
   it('formats the IST date, even when UTC is still the previous day', () => {

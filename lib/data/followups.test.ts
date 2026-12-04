@@ -117,6 +117,22 @@ describe('listDueFollowUps', () => {
     expect(await listDueFollowUps({ ...asha, vaId: null }, { now: NOW })).toEqual([])
   })
 
+  it('since leaves out items due before it and repeat asks raised before it', async () => {
+    // a-old is due 12 Nov; a-rep was raised 15 Nov.
+    const since13 = new Date('2026-11-13T00:00:00+05:30')
+    expect((await listDueFollowUps(asha, { now: NOW, since: since13 })).map((v) => v.id)).toEqual(['a-rep', 'a-late'])
+    const since16 = new Date('2026-11-16T00:00:00+05:30')
+    expect((await listDueFollowUps(asha, { now: NOW, since: since16 })).map((v) => v.id)).toEqual(['a-late'])
+  })
+
+  it('since keeps a repeat ask raised before it when it is due inside the window', async () => {
+    fake.tables.follow_ups.push(
+      fu('a-rep-due', { kind: 'repeat_ask', created_at: '2026-11-10T06:00:00.000Z', due_at: '2026-11-17T13:30:00.000Z' }),
+    )
+    const since16 = new Date('2026-11-16T00:00:00+05:30')
+    expect((await listDueFollowUps(asha, { now: NOW, since: since16 })).map((v) => v.id)).toEqual(['a-rep-due', 'a-late'])
+  })
+
   it('leaves out items found while scanning old messages (created over 24 h after the message)', async () => {
     fake.tables.client_messages.push(
       { message_id: 'm-old', client_id: 'c1', message_timestamp: '2026-10-25T06:00:00.000Z', sender_name: 'Asha' },

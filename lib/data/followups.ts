@@ -57,22 +57,29 @@ function endOfIstDay(now: Date): string {
  * Open or missed follow-ups across the user's clients that need attention: due by the end of today (IST) or a
  * repeat ask. Most overdue first (due time, or created time when there is none). Default limit 20.
  * Items found while scanning old messages (isHistoryItem) are left out; the client page still shows them.
+ * `since` (Home) also leaves out items due before it, and repeat asks raised before it.
  */
-export async function listDueFollowUps(user: AppUser, o: { limit?: number; now?: Date } = {}): Promise<FollowUpView[]> {
+export async function listDueFollowUps(
+  user: AppUser,
+  o: { limit?: number; now?: Date; since?: Date } = {},
+): Promise<FollowUpView[]> {
   const db = createAdminSupabase()
   const ids = await scopedClientIds(db, user)
   if (ids && ids.length === 0) return []
   const limit = Math.max(1, Math.min(o.limit ?? 20, 200))
   const until = endOfIstDay(o.now ?? new Date())
+  const since = o.since?.toISOString()
 
   const read = async (part: string[] | null): Promise<DbRow[]> => {
     const due = await fetchAll('listDueFollowUps', (from, to) => {
       let q = db.from('follow_ups').select(FOLLOW_UP_COLS).in('status', UNRESOLVED).lte('due_at', until)
+      if (since) q = q.gte('due_at', since)
       if (part) q = q.in('client_id', part)
       return q.order('due_at', { ascending: true }).order('id').range(from, to)
     })
     const repeats = await fetchAll('listDueFollowUps', (from, to) => {
       let q = db.from('follow_ups').select(FOLLOW_UP_COLS).in('status', UNRESOLVED).eq('kind', 'repeat_ask')
+      if (since) q = q.gte('created_at', since)
       if (part) q = q.in('client_id', part)
       return q.order('created_at', { ascending: true }).order('id').range(from, to)
     })

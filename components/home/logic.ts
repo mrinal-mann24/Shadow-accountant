@@ -45,6 +45,28 @@ export function homeNudge(o: {
   return 'Nothing is waiting on you right now.'
 }
 
+/** Days Home looks back. Older tickets stay on Tickets, older follow-ups on the client page. */
+export const HOME_WINDOW_DAYS = 7
+
+/** Start of the Home window: 00:00 IST on the day HOME_WINDOW_DAYS - 1 days before today (IST). */
+export function homeWindowStart(now: Date): Date {
+  const p = istParts(now, { year: 'numeric', month: '2-digit', day: '2-digit' })
+  const todayStart = Date.parse(`${p.year}-${p.month}-${p.day}T00:00:00+05:30`)
+  return new Date(todayStart - (HOME_WINDOW_DAYS - 1) * 24 * 60 * 60_000)
+}
+
+/**
+ * Open tickets for "Needs you now": the client sent the last message, inside the Home window. A ticket where our
+ * team spoke last, or that went quiet before the window, stays on the Tickets page.
+ */
+export function needsYouNow<T extends { lastMessageDirection: string | null; lastMessageAt: string }>(
+  tickets: T[],
+  now: Date,
+): T[] {
+  const since = homeWindowStart(now).getTime()
+  return tickets.filter((t) => t.lastMessageDirection === 'incoming' && Date.parse(t.lastMessageAt) >= since)
+}
+
 /** Missed items, and open items whose due time has passed. Same rule as the "Overdue" badge on follow-ups. */
 export function countOverdue(items: { status: string; dueAt: string | null }[], now: Date): number {
   return items.filter((f) => {
