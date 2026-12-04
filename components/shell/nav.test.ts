@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { AppUser } from '@/lib/auth/types'
-import { isActive, navForUser } from './nav'
+import { gtmNavForUser, isActive, navForUser, workspaceOf } from './nav'
 
 const base: AppUser = { id: '1', email: 'a@x.com', name: 'A', role: 'senior_accountant', vaId: 'va-1' }
 const labels = (u: AppUser) => navForUser(u).map((i) => i.label)
@@ -18,6 +18,24 @@ describe('navForUser', () => {
   it('engineer viewing as an accountant gets the accountant nav', () => {
     const viewing: AppUser = { ...base, role: 'senior_accountant', viewingAs: { vaId: 'va-1', name: 'P' } }
     expect(labels(viewing)).toEqual(['Home', 'Clients', 'Tickets', 'Ask Shadow'])
+  })
+})
+
+describe('Shadow GTM', () => {
+  it('only Admins and Engineers get the GTM pages', () => {
+    expect(gtmNavForUser({ ...base, role: 'admin' })?.[0].href).toBe('/gtm/board')
+    expect(gtmNavForUser({ ...base, role: 'engineer' })).toHaveLength(9)
+    expect(gtmNavForUser(base)).toBeNull()
+    expect(gtmNavForUser({ ...base, role: 'intern' })).toBeNull()
+  })
+  it('none while an engineer views as an accountant', () => {
+    expect(gtmNavForUser({ ...base, role: 'engineer', viewingAs: { vaId: 'va-1', name: 'P' } })).toBeNull()
+  })
+  it('workspace follows the path', () => {
+    expect(workspaceOf('/gtm/board')).toBe('gtm')
+    expect(workspaceOf('/gtm')).toBe('gtm')
+    expect(workspaceOf('/gtmx')).toBe('ops')
+    expect(workspaceOf('/home')).toBe('ops')
   })
 })
 
