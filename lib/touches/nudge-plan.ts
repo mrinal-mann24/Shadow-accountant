@@ -23,6 +23,12 @@ export type NudgeItem = {
   item: string
   /** Time of the team message that asked for it (ISO). */
   askedAt: string
+  /**
+   * An agreed date (ISO): the client's ETA from WhatsApp, a team note after a call, or the Extend button (follow_ups
+   * due_at moved from its default). No nudge or escalation before it; after it the wait starts again from it, and a
+   * client message from before it (the one that gave the ETA) no longer counts as a response.
+   */
+  holdUntil?: string
 }
 
 /** One nudge or escalation recorded in the ledger. A claimed or failed one still counts, so it is never sent twice. */
@@ -169,7 +175,9 @@ function attempts(ledger: NudgeLedger, followUpId: string): SentNudge[] {
 /**
  * Plans at most one nudge per client's main group for this run, and the escalations. Per item, in order:
  *   - skip sensitive items and asks before startAt; never start on an ask older than NUDGE_MAX_AGE_MS;
- *   - the reference time is the latest of the ask, the last nudge and a team message that chases the item itself;
+ *   - nothing before an agreed date (holdUntil: client ETA, team note after a call, Extend);
+ *   - the reference time is the latest of the ask, the last nudge, a team message that chases the item itself and
+ *     the agreed date;
  *   - any client message in the group after the reference time means the client responded: no nudge, no escalation
  *     (the team reads the reply; the follow-ups job closes the item when it delivers the document);
  *   - due once NUDGE_WAIT_OFFICE_MIN office minutes have passed since the reference time;
@@ -218,28 +226,37 @@ export function planNudges(i: NudgePlanInput): NudgePlan {
         skipped.push({ followUpId: it.followUpId, reason: 'asked before nudges started' })
         continue
       }
+      // An agreed date (client ETA, team note after a call, Extend): nothing before it, the wait restarts from it.
+      const holdMs = it.holdUntil ? time(it.holdUntil) : -Infinity
+      const hold = Number.isNaN(holdMs) ? -Infinity : holdMs
+      if (hold > nowMs) {
+        skipped.push({ followUpId: it.followUpId, reason: 'waiting for the agreed date' })
+        continue
+      }
       const sent = attempts(i.ledger, it.followUpId)
       const lastNudgeMs = sent.length ? time(sent[sent.length - 1].at) : -Infinity
       if (sent.length >= MAX_NUDGES_PER_ITEM) {
+        const fromMs = Math.max(lastNudgeMs, hold)
         if (i.ledger.items[it.followUpId]?.escalation) skipped.push({ followUpId: it.followUpId, reason: 'already escalated' })
-        else if (repliedAfter(lastNudgeMs)) skipped.push({ followUpId: it.followUpId, reason: 'client replied' })
-        else if (addOfficeMinutes(lastNudgeMs, NUDGE_WAIT_OFFICE_MIN) <= nowMs) escalate.push({ followUpId: it.followUpId, clientId, item: it.item })
+        else if (repliedAfter(fromMs)) skipped.push({ followUpId: it.followUpId, reason: 'client replied' })
+        else if (addOfficeMinutes(fromMs, NUDGE_WAIT_OFFICE_MIN) <= nowMs) escalate.push({ followUpId: it.followUpId, clientId, item: it.item })
         else skipped.push({ followUpId: it.followUpId, reason: 'max nudges, waiting to escalate' })
         continue
       }
-      if (sent.length === 0 && nowMs - askedMs > NUDGE_MAX_AGE_MS) {
+      if (sent.length === 0 && nowMs - Math.max(askedMs, hold) > NUDGE_MAX_AGE_MS) {
         skipped.push({ followUpId: it.followUpId, reason: 'too old' })
         continue
       }
       const chases = teamMsgs.filter((m) => time(m.at) > askedMs && mentionsItem(m.body, it.item)).map((m) => time(m.at))
       const lastChaseMs = Math.max(-Infinity, ...chases)
-      const refMs = Math.max(askedMs, lastNudgeMs, lastChaseMs)
+      const refMs = Math.max(askedMs, lastNudgeMs, lastChaseMs, hold)
       if (repliedAfter(refMs)) {
         skipped.push({ followUpId: it.followUpId, reason: 'client replied' })
         continue
       }
       if (addOfficeMinutes(refMs, NUDGE_WAIT_OFFICE_MIN) > nowMs) {
-        skipped.push({ followUpId: it.followUpId, reason: refMs === lastChaseMs ? 'team chased it' : 'not due yet' })
+        const reason = refMs === hold ? 'agreed date passed, waiting' : refMs === lastChaseMs ? 'team chased it' : 'not due yet'
+        skipped.push({ followUpId: it.followUpId, reason })
         continue
       }
       due.push({ it, askedMs, refMs, n: sent.length + 1 })

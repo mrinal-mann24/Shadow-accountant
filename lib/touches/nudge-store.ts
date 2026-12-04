@@ -2,6 +2,7 @@ import 'server-only'
 import { randomUUID } from 'node:crypto'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import type { Database } from '@/lib/db/types'
+import { defaultDocumentDue } from '@/lib/followups/dates'
 import { createAdminSupabase } from '@/lib/supabase/admin'
 import { NUDGES_LEDGER_KEY, parseNudgeLedger, serialiseNudgeLedger } from './nudge-ledger'
 import { emptyNudgeLedger, type NudgeItem, type NudgeLedger } from './nudge-plan'
@@ -31,6 +32,16 @@ function chunk<T>(list: T[]): T[][] {
   return out
 }
 
+/**
+ * The agreed date of a document request: its due_at when that is not the default a new request gets, i.e. it was
+ * moved to a client ETA (follow-ups job) or by the Extend button. Null otherwise, or when a date is unreadable.
+ */
+export function agreedDate(dueAt: string | null, askedAt: string): string | null {
+  const due = dueAt ? Date.parse(dueAt) : NaN
+  if (Number.isNaN(due) || Number.isNaN(Date.parse(askedAt))) return null
+  return due === Date.parse(defaultDocumentDue(askedAt)) ? null : new Date(due).toISOString()
+}
+
 export function supabaseNudgeStore(db?: SupabaseClient<Database>): NudgeStore {
   const conn = () => db ?? createAdminSupabase()
 
@@ -39,7 +50,7 @@ export function supabaseNudgeStore(db?: SupabaseClient<Database>): NudgeStore {
       if (clientIds.length === 0) return []
       const { data, error } = await conn()
         .from('follow_ups')
-        .select('id, client_id, item, source_message_id, created_at')
+        .select('id, client_id, item, source_message_id, created_at, due_at')
         .eq('kind', 'document')
         .eq('status', 'open')
         .in('client_id', clientIds)
@@ -53,12 +64,17 @@ export function supabaseNudgeStore(db?: SupabaseClient<Database>): NudgeStore {
         if (res.error) throw new Error(`client_messages: ${res.error.message}`)
         for (const m of res.data ?? []) if (m.message_timestamp) askedAt.set(m.message_id, m.message_timestamp)
       }
-      return rows.map((r) => ({
-        followUpId: r.id,
-        clientId: r.client_id,
-        item: r.item,
-        askedAt: askedAt.get(r.source_message_id) ?? r.created_at,
-      }))
+      return rows.map((r) => {
+        const asked = askedAt.get(r.source_message_id)
+        const holdUntil = asked ? agreedDate(r.due_at, asked) : null
+        return {
+          followUpId: r.id,
+          clientId: r.client_id,
+          item: r.item,
+          askedAt: asked ?? r.created_at,
+          ...(holdUntil ? { holdUntil } : {}),
+        }
+      })
     },
 
     async ledger() {

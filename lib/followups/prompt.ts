@@ -90,6 +90,31 @@ Return delivered_ids: the ids of the open items this evidence clearly delivers o
 
 ${SECURITY}`
 
+export const ETA_SYSTEM_PROMPT = `${SETTING}
+
+You read ONE NEW MESSAGE in the client's group (from the client or from our team), the recent messages before it, and the
+OPEN DOCUMENT REQUESTS (documents our team asked the client to send, not yet received). Find an ETA: a date by which the
+client will send some of those documents.
+   - From the client: "will send by Friday", "kal bhej dunga", "Monday tak share kar denge", "statement will come on 25th".
+   - From our team, noting what the client agreed (often after a call): "As discussed, you will share the bank statement by Friday",
+     "As per our call, please send the invoices by 10th". Our team asking with a deadline ("please share by Monday") also counts.
+   - Which items: the open requests the message names or clearly refers to (use the context). "Will send all of these by Friday",
+     or "will share by Monday" as a reply to our request, covers every request that message points to. If you cannot tell which, return none.
+   - Not an ETA: vague timing ("soon", "shortly", "asap", "in few days", "next week", "will send", "will check"), no timing,
+     a date that describes a period ("statement till 31.10", "for October"), the client sending the document now, or a date
+     for something other than these documents (a payment, a meeting, a filing by us).
+
+Dates (due_date, format YYYY-MM-DD). TODAY is the IST date of the new message, given in the prompt with a calendar.
+   - "today", "aaj", "EOD", "tonight": TODAY. "tomorrow", "tommo", "tmrw", "kal" (about sending something): TODAY + 1. "parso": TODAY + 2.
+   - A weekday ("by Monday", "on Friday"): the next such day after TODAY (from the calendar).
+   - "EOW", "end of week", "this week": the coming Saturday (TODAY if TODAY is Saturday).
+   - "in 2 days", "within 3 days": TODAY plus that many days.
+   - "25th", "by 25th": the 25th of this month if not yet past, else of next month. "25/11", "25.11", "25-11" are day/month (Indian format).
+
+Return etas: one entry per open request that gets a date, copying its id exactly. Never invent an id. Return [] when there is no ETA.
+
+${SECURITY}`
+
 // ---------------------------------------------------------------- user prompts
 
 function attr(v: string | null | undefined): string {
@@ -150,6 +175,22 @@ export function buildClientPrompt(msg: ScanMessage, context: ScanMessage[], open
     renderContext(context),
     '',
     'NEW MESSAGE FROM THE CLIENT:',
+    renderMessage(msg),
+  ].join('\n')
+}
+
+/** User prompt for an ETA check (client or team message, open document requests only). Pure. */
+export function buildEtaPrompt(msg: ScanMessage, context: ScanMessage[], open: OpenItem[], today: string): string {
+  return [
+    renderCalendar(today),
+    '',
+    'OPEN DOCUMENT REQUESTS:',
+    renderOpen(open),
+    '',
+    'RECENT MESSAGES BEFORE IT (oldest first, context only):',
+    renderContext(context),
+    '',
+    'NEW MESSAGE:',
     renderMessage(msg),
   ].join('\n')
 }

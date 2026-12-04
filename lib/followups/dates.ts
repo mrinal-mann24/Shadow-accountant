@@ -93,6 +93,17 @@ export function resolveDue(dueDate: string | null, dueTime: string | null, messa
   return istEndOfDay(addBusinessDays(messageAt, DEFAULT_DUE_BUSINESS_DAYS))
 }
 
+/** A document request is first chased at the end of this many business days after the request. */
+export const FIRST_CHASE_BUSINESS_DAYS = 2
+
+/**
+ * The due date a new document request gets (19:00 IST, FIRST_CHASE_BUSINESS_DAYS after the message that asked).
+ * A document whose due_at differs from this was given an agreed date (client ETA or Extend).
+ */
+export function defaultDocumentDue(askedAt: string): string {
+  return istEndOfDay(addBusinessDays(askedAt, FIRST_CHASE_BUSINESS_DAYS))
+}
+
 /** Monday to Saturday (a YYYY-MM-DD date; the weekday does not depend on the timezone). */
 export function isBusinessDay(dateYmd: string): boolean {
   return new Date(`${dateYmd}T00:00:00Z`).getUTCDay() !== 0

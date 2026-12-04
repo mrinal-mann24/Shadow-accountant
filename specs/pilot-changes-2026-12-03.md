@@ -110,6 +110,14 @@ senior. Fixed frame, the model words only the item (`lib/touches/nudge-text.ts`,
 `/api/jobs/nudges` every 5 minutes, `NUDGES_MODE` off/shadow/live, ledger in settings `nudges_sent`, start time in
 settings `touches_enabled.nudgesFrom`. No schema change. Still open: the team approves the 2 frame texts.
 
+**Agreed dates (4 Dec 2026).** A client ETA on WhatsApp ("will send by Friday"), a team note in the group after a call
+("As discussed, you'll share it by Friday"), or a request with a deadline moves the document's `follow_ups.due_at` to
+that day, 19:00 IST (follow-ups job, one model call per message with a day or date word and an open request; eval
+cases e01 to e12 in `lib/followups/eval-cases.ts`). The Extend button moves it too. While `due_at` is not the default
+(2 business days after the ask), nudges and the alert wait until that date; then the 1 office hour wait starts from it,
+and the ETA message no longer counts as a client response. The nudge count carries on (a nudge before the ETA counts).
+Vague timing ("soon", "next week") sets no date: any client reply still stops the reminders. No schema change.
+
 ## Order
 
 1. Part 3 (done, list above) and part 2 (alerts): small, no AI change.

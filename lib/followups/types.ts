@@ -11,6 +11,9 @@
 //   3. resolve open or missed items: a later team message or team file delivers a promise; a later client file or
 //             message delivers a document request; a later team reply that is not an acknowledgement or a holding
 //             reply answers a repeat ask. "Later" means after the source message time, by message time.
+//      eta    a client or team message with a date for open document requests ("will send by Friday", "As
+//             discussed, you'll share it by 10th") moves their due_at to that date (store.extend). The WhatsApp
+//             reminders (lib/touches/nudge-plan.ts) wait until then (4 Dec 2026).
 //   4. alert  (Teams, lib/teams), only 10:00 to 19:00 IST Monday to Saturday: promise due today -> reminder;
 //             promise past due -> missed (at any hour) + escalation; document open 2+ business days -> chase
 //             reminder (max 3, every 2 business days), then escalation after the same rest; repeat ask -> escalation.
@@ -72,11 +75,19 @@ export type ClientExtraction = {
 /** Delivery check: which open items does this later message or file satisfy. */
 export type DeliveryCheck = { delivered_ids: string[] }
 
+/** ETA check: the date (YYYY-MM-DD, IST) by which the client will send open document requests. */
+export type EtaCheck = { etas: { id: string; due_date: string }[] }
+
 export interface FollowUpAI {
   team(msg: ScanMessage, context: ScanMessage[], today: string): Promise<TeamExtraction>
   client(msg: ScanMessage, context: ScanMessage[], open: OpenItem[]): Promise<ClientExtraction>
   /** `evidence` is a message body or a file name (+ caption). Returns ids from `open` it delivers, or []. */
   delivered(evidence: { kind: 'message' | 'file'; text: string; at: string }, open: OpenItem[]): Promise<DeliveryCheck>
+  /**
+   * A client or team message that sets a date for the client to send open document requests ("will send by Friday",
+   * "As discussed, you'll share it by 10th"). `open` holds document requests only. Returns [] when there is none.
+   */
+  eta(msg: ScanMessage, context: ScanMessage[], open: OpenItem[], today: string): Promise<EtaCheck>
 }
 
 export type OpenItem = { id: string; kind: FollowUpKind; item: string; created_at: string }

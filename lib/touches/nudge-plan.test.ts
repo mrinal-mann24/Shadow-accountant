@@ -177,3 +177,56 @@ describe('planNudges', () => {
     expect(JSON.stringify(p.skipped)).not.toMatch(/Secret|private/)
   })
 })
+
+describe('agreed date (client ETA, team note after a call, Extend)', () => {
+  // Asked Tue 10:00. Client replied Tue 11:00 "will send by Thursday": due_at moved to Thu 3 Dec 19:00.
+  const asked = isoIst('2026-12-01', '10:00')
+  const etaReply = msg('c1', isoIst('2026-12-01', '11:00'), 'client', 'Will send by Thursday')
+  const hold = isoIst('2026-12-03', '19:00')
+  const held = (extra: Partial<NudgeItem> = {}): NudgeItem => ({ ...item('a', asked), holdUntil: hold, ...extra })
+
+  it('sends nothing before the agreed date', () => {
+    const p = plan({ items: [held()], messages: [etaReply], now: ist('2026-12-03', '11:30') })
+    expect(p.planned).toEqual([])
+    expect(reasons(p).a).toBe('waiting for the agreed date')
+  })
+
+  it('reminds one office hour after the agreed date when nothing came, despite the ETA reply', () => {
+    // Thu 19:00 is after hours: the wait runs from Fri 09:30, so Fri 10:30.
+    expect(plan({ items: [held()], messages: [etaReply], now: ist('2026-12-04', '10:00') }).planned).toEqual([])
+    const p = plan({ items: [held()], messages: [etaReply], now: ist('2026-12-04', '10:30') })
+    expect(p.planned).toHaveLength(1)
+    expect(p.planned[0].items).toEqual([{ followUpId: 'a', item: held().item, n: 1 }])
+    expect(p.planned[0].since).toBe(hold)
+  })
+
+  it('a client message after the agreed date still stops the reminder', () => {
+    const later = msg('c2', isoIst('2026-12-04', '10:00'), 'client', 'Sending in an hour')
+    const p = plan({ items: [held()], messages: [etaReply, later], now: ist('2026-12-04', '12:00') })
+    expect(p.planned).toEqual([])
+    expect(reasons(p).a).toBe('client replied')
+  })
+
+  it('continues the count after the date: a second reminder, then the alert', () => {
+    const one = ledger({ a: { nudges: [nudge(isoIst('2026-12-01', '12:00'), 1)] } })
+    const p = plan({ items: [held()], messages: [etaReply], ledger: one, now: ist('2026-12-04', '10:30') })
+    expect(p.planned[0].items[0].n).toBe(2)
+
+    const two = ledger({ a: { nudges: [nudge(isoIst('2026-12-01', '12:00'), 1), nudge(isoIst('2026-12-01', '13:30'), 2)] } })
+    expect(plan({ items: [held()], messages: [etaReply], ledger: two, now: ist('2026-12-03', '18:00') }).escalate).toEqual([])
+    expect(plan({ items: [held()], messages: [etaReply], ledger: two, now: ist('2026-12-04', '10:30') }).escalate).toEqual([
+      { followUpId: 'a', clientId: A, item: held().item },
+    ])
+  })
+
+  it('measures the 7-day limit from the agreed date', () => {
+    const old = { ...item('a', isoIst('2026-11-20', '10:00')), holdUntil: hold }
+    const p = plan({ items: [old], startAt: isoIst('2026-11-01', '00:00'), now: ist('2026-12-04', '10:30') })
+    expect(p.planned).toHaveLength(1)
+  })
+
+  it('an unreadable agreed date is ignored', () => {
+    const p = plan({ items: [held({ holdUntil: 'not a date' })], now: ist('2026-12-01', '11:30') })
+    expect(p.planned).toHaveLength(1)
+  })
+})

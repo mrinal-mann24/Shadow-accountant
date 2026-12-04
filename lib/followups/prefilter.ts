@@ -131,6 +131,13 @@ export function mightBeTeamFollowUp(body: string | null | undefined): boolean {
   return PROMISE_RE.test(text) || TIME_RE.test(text) || DATE_RE.test(text) || REQUEST_RE.test(text) || DOCUMENT_RE.test(text)
 }
 
+/** Could this message (client or team) give a date for sending documents ("by Friday", "kal tak", "25th")? High recall. */
+export function mightGiveEta(body: string | null | undefined): boolean {
+  const text = (body ?? '').trim()
+  if (!text || isAckOnly(text)) return false
+  return TIME_RE.test(text) || DATE_RE.test(text)
+}
+
 /** Could this CLIENT message be a repeat ask ("Any update?", "Still waiting", "kab tak milega")? High recall. */
 export function mightBeRepeatAsk(body: string | null | undefined): boolean {
   const text = (body ?? '').trim()

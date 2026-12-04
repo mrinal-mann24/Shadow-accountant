@@ -216,7 +216,10 @@ function fakeStore(o: { messages?: Msg[]; uploads?: Upload[]; rows?: FollowUpRow
         )
         .map((r) => ({ ...r, source_at: sourceAt(store, r) })),
     get: async (id) => store.rows.find((r) => r.id === id) ?? null,
-    extend: async () => {},
+    extend: vi.fn(async (id: string, newDue: string) => {
+      const r = store.rows.find((x) => x.id === id)
+      if (r) Object.assign(r, { due_at: newDue, status: 'open', escalated_at: null, reminder_count: 0, last_reminded_at: null })
+    }),
   }
   return store
 }
@@ -257,6 +260,7 @@ function fakeAI(p: Partial<FollowUpAI> = {}): FakeAI {
     team: vi.fn(p.team ?? (async () => ({ promises: [], document_requests: [] }))),
     client: vi.fn(p.client ?? (async () => ({ repeat_ask: null }))),
     delivered: vi.fn(p.delivered ?? (async () => ({ delivered_ids: [] }))),
+    eta: vi.fn(p.eta ?? (async () => ({ etas: [] }))),
   } as FakeAI
 }
 
@@ -518,6 +522,96 @@ describe('documents', () => {
     e.ai.delivered.mockResolvedValue({ delivered_ids: ['fu1'] })
     await run(e, { now: new Date(ist('2026-11-17T09:05:00')) })
     expect(e.store.rows[0]).toMatchObject({ status: 'done', resolved_message_id: 'c1m' })
+  })
+})
+
+describe('ETAs for document requests', () => {
+  // Monday 16 Nov 2026: the request; Friday is 20 Nov.
+  const request = msg('d1', '2026-11-16T11:00:00', { team: true, body: 'Please share the October bank statement' })
+  const docAI = () => fakeAI({ team: async () => ({ promises: [], document_requests: [{ item: 'October bank statement' }] }) })
+  const FRIDAY_END = ist('2026-11-20T19:00:00')
+
+  async function asked() {
+    const e = env({ store: fakeStore({ messages: [request] }), ai: docAI() })
+    await run(e, { now: new Date(ist('2026-11-16T11:30:00')) })
+    expect(e.store.rows[0]).toMatchObject({ id: 'fu1', kind: 'document', due_at: ist('2026-11-18T19:00:00') })
+    return e
+  }
+
+  it("a client's ETA on WhatsApp moves the due date to that day, 19:00 IST", async () => {
+    const e = await asked()
+    e.store.messages.push(msg('c1m', '2026-11-16T12:00:00', { body: 'Will send it by Friday' }))
+    e.ai.eta.mockResolvedValue({ etas: [{ id: 'fu1', due_date: '2026-11-20' }, { id: 'not-shown', due_date: '2026-11-20' }] })
+    await run(e, { now: new Date(ist('2026-11-16T12:05:00')) })
+    expect(e.ai.eta).toHaveBeenCalledWith(
+      expect.objectContaining({ message_id: 'c1m', direction: 'incoming' }),
+      expect.any(Array),
+      [expect.objectContaining({ id: 'fu1', kind: 'document' })],
+      '2026-11-16',
+    )
+    expect(e.store.extend).toHaveBeenCalledTimes(1) // an id the model was not shown is ignored
+    expect(e.store.rows[0]).toMatchObject({ status: 'open', due_at: FRIDAY_END })
+  })
+
+  it("our team's note after a call sets the date too", async () => {
+    const e = await asked()
+    e.store.messages.push(msg('t2', '2026-11-16T15:00:00', { team: true, body: 'As discussed on call, you will share the statement by Friday' }))
+    e.ai.eta.mockResolvedValue({ etas: [{ id: 'fu1', due_date: '2026-11-20' }] })
+    await run(e, { now: new Date(ist('2026-11-16T15:05:00')) })
+    expect(e.ai.eta).toHaveBeenCalledWith(expect.objectContaining({ message_id: 't2', direction: 'outgoing' }), expect.any(Array), expect.any(Array), '2026-11-16')
+    expect(e.store.rows[0].due_at).toBe(FRIDAY_END)
+  })
+
+  it('a request with a deadline in the same message gets that date', async () => {
+    const e = env({
+      store: fakeStore({ messages: [msg('d2', '2026-11-16T11:00:00', { team: true, body: 'Please share the October bank statement by Friday' })] }),
+      ai: docAI(),
+    })
+    e.ai.eta.mockResolvedValue({ etas: [{ id: 'fu1', due_date: '2026-11-20' }] })
+    await run(e, { now: new Date(ist('2026-11-16T11:30:00')) })
+    expect(e.store.rows[0].due_at).toBe(FRIDAY_END)
+  })
+
+  it('no model call without a day or date word, or with no open request', async () => {
+    const e = await asked()
+    e.store.messages.push(msg('c1m', '2026-11-16T12:00:00', { body: 'Sure, will send it' }))
+    await run(e, { now: new Date(ist('2026-11-16T12:05:00')) })
+    expect(e.ai.eta).not.toHaveBeenCalled()
+
+    const empty = env({ store: fakeStore({ messages: [msg('c9', '2026-11-16T12:00:00', { body: 'Will send by Friday' })] }) })
+    await run(empty, { now: new Date(ist('2026-11-16T12:05:00')) })
+    expect(empty.ai.eta).not.toHaveBeenCalled()
+  })
+
+  it('sets no date for "today" said after 19:00 IST, or for a date more than 45 days out', async () => {
+    const e = await asked()
+    e.store.messages.push(msg('c1m', '2026-11-16T20:00:00', { body: 'Will send today' }))
+    e.ai.eta.mockResolvedValueOnce({ etas: [{ id: 'fu1', due_date: '2026-11-16' }] })
+    await run(e, { now: new Date(ist('2026-11-16T20:05:00')) })
+    e.store.messages.push(msg('c2m', '2026-11-17T10:00:00', { body: 'Will send by 15/02' }))
+    e.ai.eta.mockResolvedValueOnce({ etas: [{ id: 'fu1', due_date: '2027-02-15' }] })
+    await run(e, { now: new Date(ist('2026-11-17T10:05:00')) })
+    expect(e.ai.eta).toHaveBeenCalledTimes(2)
+    expect(e.store.extend).not.toHaveBeenCalled()
+    expect(e.store.rows[0].due_at).toBe(ist('2026-11-18T19:00:00'))
+  })
+
+  it('an ETA on a Sunday moves to Monday', async () => {
+    const e = await asked()
+    e.store.messages.push(msg('c1m', '2026-11-16T12:00:00', { body: 'Sunday tak bhej dunga' }))
+    e.ai.eta.mockResolvedValue({ etas: [{ id: 'fu1', due_date: '2026-11-22' }] })
+    await run(e, { now: new Date(ist('2026-11-16T12:05:00')) })
+    expect(e.store.rows[0].due_at).toBe(ist('2026-11-23T19:00:00'))
+  })
+
+  it('the same date again writes nothing', async () => {
+    const e = await asked()
+    e.store.messages.push(msg('c1m', '2026-11-16T12:00:00', { body: 'Will send by Friday' }))
+    e.store.messages.push(msg('c2m', '2026-11-16T12:10:00', { body: 'Friday pakka' }))
+    e.ai.eta.mockResolvedValue({ etas: [{ id: 'fu1', due_date: '2026-11-20' }] })
+    await run(e, { now: new Date(ist('2026-11-16T12:15:00')) })
+    expect(e.ai.eta).toHaveBeenCalledTimes(2)
+    expect(e.store.extend).toHaveBeenCalledTimes(1)
   })
 })
 

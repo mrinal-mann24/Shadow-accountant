@@ -13,9 +13,9 @@ import { siteUrl as defaultSiteUrl } from '@/lib/teams/env'
 import { supabaseTeamsStore } from '@/lib/teams/store'
 import { isAutoTouchText } from '@/lib/touches/templates'
 import type { DeliveryTarget, NotificationKind, ResolveUser, TeamsConnector, TeamsStore } from '@/lib/teams/types'
-import { addBusinessDays, istDate, istEndOfDay, resolveDue } from './dates'
+import { defaultDocumentDue, isBusinessDay, istDate, resolveDue } from './dates'
 import { createFollowUpAI } from './extract'
-import { isAckOnly, isHoldingReply, mightBeRepeatAsk, mightBeTeamFollowUp } from './prefilter'
+import { isAckOnly, isHoldingReply, mightBeRepeatAsk, mightBeTeamFollowUp, mightGiveEta } from './prefilter'
 import { followUpViews, supabaseFollowUpStore } from './store'
 import {
   followUpCycle,
@@ -64,8 +64,9 @@ export const MAX_FAILURES_KEPT = 50
 export const SKIPPED_NOTE = 'skipped after repeated failure'
 export const TEAM_CONTEXT = 8
 export const CLIENT_CONTEXT = 12
-/** A document request is first chased at the end of this many business days after the request. */
-export const FIRST_CHASE_BUSINESS_DAYS = 2
+export { FIRST_CHASE_BUSINESS_DAYS } from './dates'
+/** An ETA further out than this sets no date (reminders and chases would stay quiet too long). */
+export const MAX_ETA_DAYS = 45
 /** Chase reminders per document; the escalation follows the last one after the same rest. */
 export const MAX_CHASES = 3
 /** Business minutes between two chase reminders, and between the last one and the escalation (2 x 10:00 to 19:00). */
@@ -103,7 +104,7 @@ type ScanItem = { type: 'message'; at: number; m: NewMessage } | { type: 'upload
  * An open (or missed) item, the time of its source message (-Infinity when unknown) and the source message id.
  * Evidence resolves it only when it is later than sourceMs.
  */
-type OpenEntry = { item: OpenItem; sourceMs: number; sourceMessageId: string }
+type OpenEntry = { item: OpenItem; sourceMs: number; sourceMessageId: string; dueAt: string | null }
 
 export type ClientScan = {
   client: string
@@ -115,6 +116,8 @@ export type ClientScan = {
   resolved: number
   /** New promises or documents dropped as the same as an open or missed item from another message. */
   merged: number
+  /** Open document requests whose due date was moved to an ETA from a client or team message. */
+  etas?: number
   /** Items skipped after failing on two runs, as 'message <id>' or 'upload <id>'. */
   skipped?: string[]
   /** Dry run: messages the prefilter would send to the model. */
@@ -234,6 +237,10 @@ function guardAI(ai: FollowUpAI, overBudget: () => boolean): FollowUpAI {
       check()
       return ai.delivered(...a)
     },
+    eta: async (...a) => {
+      check()
+      return ai.eta(...a)
+    },
   }
 }
 
@@ -343,7 +350,7 @@ async function runJob(
         const open: OpenEntry[] = (await store.open(c.client_id))
           // A missed promise or document can still be delivered late; a repeat ask is answered only while open.
           .filter((r) => r.status === 'open' || (r.status === 'missed' && r.kind !== 'repeat_ask'))
-          .map((r) => ({ item: toOpenItem(r), sourceMs: r.source_at ? ms(r.source_at) : -Infinity, sourceMessageId: r.source_message_id }))
+          .map((r) => ({ item: toOpenItem(r), sourceMs: r.source_at ? ms(r.source_at) : -Infinity, sourceMessageId: r.source_message_id, dueAt: r.due_at }))
         const ctx: ScanCtx = { store, ai, team, clientId: c.client_id, open, scan, result }
         const failures: Record<string, number> = { ...(before.failures ?? {}) }
         const doneMessages = new Set<string>()
@@ -489,7 +496,7 @@ async function insertItem(ctx: ScanCtx, row: NewFollowUp, sourceMs: number): Pro
   if (!saved) return // duplicate (source_message_id, kind, item): found by an earlier run
   ctx.scan.inserted++
   ctx.result.written++
-  if (saved.status === 'open') ctx.open.push({ item: toOpenItem(saved), sourceMs, sourceMessageId: saved.source_message_id })
+  if (saved.status === 'open') ctx.open.push({ item: toOpenItem(saved), sourceMs, sourceMessageId: saved.source_message_id, dueAt: saved.due_at })
 }
 
 async function scanMessage(ctx: ScanCtx, m: NewMessage): Promise<void> {
@@ -535,12 +542,14 @@ async function scanMessage(ctx: ScanCtx, m: NewMessage): Promise<void> {
         await insertItem(ctx, { ...base, kind: 'promise', item: p.item, due_at: resolveDue(p.due_date, p.due_time, m.message_timestamp) }, atMs)
       }
       if (found.document_requests.length) {
-        const firstChase = istEndOfDay(addBusinessDays(m.message_timestamp, FIRST_CHASE_BUSINESS_DAYS))
+        const firstChase = defaultDocumentDue(m.message_timestamp)
         for (const d of found.document_requests) {
           await insertItem(ctx, { ...base, kind: 'document', item: d.item, due_at: firstChase }, atMs)
         }
       }
     }
+    // "As discussed, you'll share it by Friday" (often after a call), or a request with a deadline.
+    await recordEtas(ctx, m, msg, body, atMs)
     return
   }
 
@@ -559,6 +568,37 @@ async function scanMessage(ctx: ScanCtx, m: NewMessage): Promise<void> {
         atMs,
       )
     }
+  }
+  // "Will send it by Friday": the WhatsApp reminders wait until then.
+  await recordEtas(ctx, m, msg, body, atMs)
+}
+
+/**
+ * Moves the due date of open document requests to the ETA a client or team message gives (19:00 IST that day, a
+ * Sunday moves to Monday). The latest stated ETA wins, earlier or later. The nudges job (lib/touches/nudge-plan.ts)
+ * holds its WhatsApp reminders until that time, and the Teams chase cycle restarts from it (store.extend).
+ */
+async function recordEtas(ctx: ScanCtx, m: NewMessage, msg: ScanMessage, body: string, atMs: number): Promise<void> {
+  if (!mightGiveEta(body)) return
+  // Requests asked in this same message count too ("please share the statement by Monday").
+  const docs = ctx.open.filter((e) => e.item.kind === 'document' && e.sourceMs <= atMs)
+  if (!docs.length) return
+  const context = await ctx.store.contextBefore(ctx.clientId, m.message_timestamp, CLIENT_CONTEXT)
+  const found = await ctx.ai.eta(msg, context, docs.map((e) => e.item), istDate(m.message_timestamp))
+  const byId = new Map(docs.map((e) => [e.item.id, e]))
+  for (const eta of found.etas) {
+    const entry = byId.get(eta.id)
+    if (!entry) continue // the model may only date the items it was shown
+    const due = resolveDue(eta.due_date, null, m.message_timestamp)
+    // resolveDue falls back to 2 business days when the day's 19:00 IST has already passed ("will send today" at
+    // 20:00): that is not what the client said, so no date is set. Only a Sunday may move (to Monday).
+    if (istDate(due) !== eta.due_date && isBusinessDay(eta.due_date)) continue
+    if (ms(due) - atMs > MAX_ETA_DAYS * 86_400_000) continue // a far-off date would silence reminders for too long
+    if (entry.dueAt && ms(entry.dueAt) === ms(due)) continue
+    await ctx.store.extend(eta.id, due)
+    entry.dueAt = due
+    ctx.scan.etas = (ctx.scan.etas ?? 0) + 1
+    ctx.result.written++
   }
 }
 

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { EVAL_CASES, isPositive } from './eval-cases'
-import { isAckOnly, isHoldingReply, mightBeRepeatAsk, mightBeTeamFollowUp } from './prefilter'
+import { isAckOnly, isHoldingReply, mightBeRepeatAsk, mightBeTeamFollowUp, mightGiveEta } from './prefilter'
 
 describe('isAckOnly', () => {
   it.each(['', '   ', 'Ok', 'ok sir', 'Thanks', 'Thank you sir 🙏', 'Noted', 'Good morning', 'Received sir, thanks', '👍', '🙏🙏', 'Ji sir', "Ok ma'am"])(
@@ -74,7 +74,8 @@ describe('isHoldingReply', () => {
 
 describe('prefilter on the eval set', () => {
   const prefiltered = EVAL_CASES.filter((c) => c.kind !== 'delivery')
-  const pass = (c: (typeof prefiltered)[number]) => (c.kind === 'team' ? mightBeTeamFollowUp(c.input) : mightBeRepeatAsk(c.input))
+  const pass = (c: (typeof prefiltered)[number]) =>
+    c.kind === 'team' ? mightBeTeamFollowUp(c.input) : c.kind === 'eta' ? mightGiveEta(c.input) : mightBeRepeatAsk(c.input)
 
   it('has 100% recall: every case that expects an item passes the prefilter', () => {
     const missed = prefiltered.filter((c) => isPositive(c) && !pass(c)).map((c) => c.id)
@@ -93,5 +94,15 @@ describe('prefilter on the eval set', () => {
     // Acknowledgement-only negatives must always be dropped.
     for (const c of negatives) if (isAckOnly(c.input)) expect(pass(c)).toBe(false)
     expect(dropped.length).toBeGreaterThan(0)
+  })
+})
+
+describe('mightGiveEta', () => {
+  it('passes messages with a day or date', () => {
+    for (const s of ['Will send by Friday', 'kal tak bhej dunga', 'Statement will come on 25th', 'As discussed, share by 10/12', 'by EOD sir'])
+      expect(mightGiveEta(s), s).toBe(true)
+  })
+  it('drops acknowledgements and messages with no timing', () => {
+    for (const s of ['Ok sir', 'Thanks', 'Sure, will send it', 'Here is the statement', '']) expect(mightGiveEta(s), s).toBe(false)
   })
 })

@@ -121,6 +121,10 @@ function scriptedModel(script: Script) {
       const rule = script.delivers?.[evidence]
       return { delivered_ids: rule ? open.filter((o) => rule.test(o.item)).map((o) => o.id) : [] }
     }
+    if (schemaName === 'follow_up_eta') {
+      calls.push({ schema: 'eta', text: messagesIn(prompt.split('NEW MESSAGE:')[1] ?? '')[0]?.body ?? '' })
+      return { etas: [] }
+    }
     throw new Error(`unexpected schema ${schemaName}`)
   }
   return { ai: createFollowUpAI({ call }), calls }

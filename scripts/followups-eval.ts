@@ -6,7 +6,7 @@
  *   npx tsx --conditions=react-server --env-file=.env.local scripts/followups-eval.ts
  *   npx tsx --conditions=react-server --env-file=.env.local scripts/followups-eval.ts --only team --slot B
  *
- * --only team|client|delivery   run one kind only
+ * --only team|client|delivery|eta   run one kind only
  * --slot A|B                    model slot (default A, the one the job uses)
  * --prefilter                   also skip cases the prefilter drops, as the job does (they count as empty output)
  * --conditions=react-server lets the server-only modules load outside Next.
@@ -17,8 +17,8 @@
 import { getModel, getModelId, type ModelSlot } from '@/lib/ai/openrouter'
 import { createFollowUpAI } from '@/lib/followups/extract'
 import { EVAL_CASES, EVAL_TODAY, caseContext, caseMessage, scoreCase, type CaseScore, type Counts, type EvalCase } from '@/lib/followups/eval-cases'
-import { mightBeRepeatAsk, mightBeTeamFollowUp } from '@/lib/followups/prefilter'
-import type { ClientExtraction, DeliveryCheck, FollowUpAI, TeamExtraction } from '@/lib/followups/types'
+import { mightBeRepeatAsk, mightBeTeamFollowUp, mightGiveEta } from '@/lib/followups/prefilter'
+import type { ClientExtraction, DeliveryCheck, EtaCheck, FollowUpAI, TeamExtraction } from '@/lib/followups/types'
 
 function arg(name: string): string | null {
   const args = process.argv.slice(2)
@@ -40,7 +40,7 @@ function add(a: Counts, b: Counts): void {
   a.fn += b.fn
 }
 
-async function run(ai: FollowUpAI, c: EvalCase, usePrefilter: boolean): Promise<TeamExtraction | ClientExtraction | DeliveryCheck> {
+async function run(ai: FollowUpAI, c: EvalCase, usePrefilter: boolean): Promise<TeamExtraction | ClientExtraction | DeliveryCheck | EtaCheck> {
   if (c.kind === 'team') {
     if (usePrefilter && !mightBeTeamFollowUp(c.input)) return { promises: [], document_requests: [] }
     return ai.team(caseMessage(c), caseContext(c), c.today ?? EVAL_TODAY)
@@ -49,6 +49,10 @@ async function run(ai: FollowUpAI, c: EvalCase, usePrefilter: boolean): Promise<
     if (usePrefilter && !mightBeRepeatAsk(c.input)) return { repeat_ask: null }
     return ai.client(caseMessage(c), caseContext(c), c.open ?? [])
   }
+  if (c.kind === 'eta') {
+    if (usePrefilter && !mightGiveEta(c.input)) return { etas: [] }
+    return ai.eta(caseMessage(c), caseContext(c), c.open, EVAL_TODAY)
+  }
   return ai.delivered({ kind: c.evidence, text: c.input, at: '2026-11-18T06:30:00Z' }, c.open)
 }
 
@@ -56,13 +60,13 @@ async function main(): Promise<void> {
   const only = arg('--only')
   const slot: ModelSlot = arg('--slot') === 'B' ? 'B' : 'A'
   const usePrefilter = process.argv.includes('--prefilter')
-  if (only && !['team', 'client', 'delivery'].includes(only)) throw new Error('--only must be team, client or delivery')
+  if (only && !['team', 'client', 'delivery', 'eta'].includes(only)) throw new Error('--only must be team, client, delivery or eta')
 
   const ai = createFollowUpAI({ model: getModel(slot) })
   const cases = EVAL_CASES.filter((c) => !only || c.kind === only)
   console.log(`Follow-ups eval: ${cases.length} cases, model ${getModelId(slot)} (slot ${slot})${usePrefilter ? ', with prefilter' : ''}\n`)
 
-  const totals = { promises: { tp: 0, fp: 0, fn: 0 }, documents: { tp: 0, fp: 0, fn: 0 }, repeat: { tp: 0, fp: 0, fn: 0 }, delivered: { tp: 0, fp: 0, fn: 0 } }
+  const totals = { promises: { tp: 0, fp: 0, fn: 0 }, documents: { tp: 0, fp: 0, fn: 0 }, repeat: { tp: 0, fp: 0, fn: 0 }, delivered: { tp: 0, fp: 0, fn: 0 }, etas: { tp: 0, fp: 0, fn: 0 } }
   let tn = 0
   let passed = 0
   let failed = 0
@@ -83,6 +87,7 @@ async function main(): Promise<void> {
     add(totals.documents, score.documents)
     add(totals.repeat, score.repeat)
     add(totals.delivered, score.delivered)
+    add(totals.etas, score.etas)
     tn += score.repeat.tn
     due.checked += score.dueDates.checked
     due.right += score.dueDates.right
@@ -96,6 +101,7 @@ async function main(): Promise<void> {
   console.log(prf('Document requests', totals.documents))
   console.log(`${prf('Repeat asks', totals.repeat)}   (correct nulls: ${tn})`)
   console.log(prf('Deliveries', totals.delivered))
+  console.log(prf('ETAs', totals.etas))
   console.log(`Due dates on matched promises: ${pct(due.right, due.checked)}`)
 }
 

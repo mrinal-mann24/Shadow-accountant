@@ -10,8 +10,17 @@ import { z } from 'zod'
 import { getModel } from '@/lib/ai/openrouter'
 import { maskCredentials } from '@/lib/ai/redact'
 import { withOneRetry } from '@/lib/council/vote'
-import { buildClientPrompt, buildDeliveryPrompt, buildTeamPrompt, CLIENT_SYSTEM_PROMPT, DELIVERY_SYSTEM_PROMPT, TEAM_SYSTEM_PROMPT } from './prompt'
-import type { ClientExtraction, DeliveryCheck, FollowUpAI, OpenItem, ScanMessage, TeamExtraction } from './types'
+import {
+  buildClientPrompt,
+  buildDeliveryPrompt,
+  buildEtaPrompt,
+  buildTeamPrompt,
+  CLIENT_SYSTEM_PROMPT,
+  DELIVERY_SYSTEM_PROMPT,
+  ETA_SYSTEM_PROMPT,
+  TEAM_SYSTEM_PROMPT,
+} from './prompt'
+import type { ClientExtraction, DeliveryCheck, EtaCheck, FollowUpAI, OpenItem, ScanMessage, TeamExtraction } from './types'
 
 export const FOLLOW_UP_TIMEOUT_MS = 45_000
 export const MAX_ITEM_CHARS = 200
@@ -48,7 +57,18 @@ export const deliverySchema = z.object({
   delivered_ids: z.array(z.string()).describe('Ids from OPEN ITEMS that this evidence clearly delivers or answers. Empty when none.'),
 })
 
-export type ObjectCallArgs = { system: string; prompt: string; schema: z.ZodType; schemaName: string }
+export const etaSchema = z.object({
+  etas: z
+    .array(
+      z.object({
+        id: z.string().describe('The id of an OPEN DOCUMENT REQUEST, copied exactly'),
+        due_date: z.string().nullable().describe('YYYY-MM-DD resolved against TODAY, or null when no clear date'),
+      }),
+    )
+    .describe('Open document requests the new message gives a date for. Empty when none.'),
+})
+
+export type ObjectCallArgs ={ system: string; prompt: string; schema: z.ZodType; schemaName: string }
 export type ObjectCall = (args: ObjectCallArgs) => Promise<unknown>
 
 /** The real call: generateObject on the given model, or model slot A, created at call time (never at import). */
@@ -172,6 +192,23 @@ export function createFollowUpAI(deps: { model?: LanguageModel; call?: ObjectCal
       const out = await ask(deliverySchema, 'follow_up_delivery', DELIVERY_SYSTEM_PROMPT, prompt)
       const ids = new Set(open.map((o) => o.id))
       return { delivered_ids: [...new Set(out.delivered_ids)].filter((id) => ids.has(id)) }
+    },
+
+    async eta(msg, context, open, today): Promise<EtaCheck> {
+      const docs = open.filter((o) => o.kind === 'document')
+      if (!docs.length || !msg.body?.trim()) return { etas: [] }
+      const prompt = buildEtaPrompt(masked(msg), context.map(masked), docs.map(maskedOpen), today)
+      const out = await ask(etaSchema, 'follow_up_eta', ETA_SYSTEM_PROMPT, prompt)
+      const ids = new Set(docs.map((o) => o.id))
+      const seen = new Set<string>()
+      const etas: EtaCheck['etas'] = []
+      for (const e of out.etas) {
+        const due = validDueDate(e.due_date, today)
+        if (!ids.has(e.id) || !due || seen.has(e.id)) continue
+        seen.add(e.id)
+        etas.push({ id: e.id, due_date: due })
+      }
+      return { etas }
     },
   }
 }

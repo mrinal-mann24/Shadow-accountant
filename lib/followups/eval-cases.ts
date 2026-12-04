@@ -3,7 +3,7 @@
 // Labels follow the decisions at the top of prompt.ts. Every team case uses TODAY = 2026-11-18 (a Wednesday), so
 // tomorrow = 2026-11-19, Friday = 2026-11-20, coming Saturday (EOW) = 2026-11-21, Monday = 2026-11-23.
 // Expected items are short key phrases; scoreCase compares loosely (item count and keyword overlap, due_date exact).
-import type { ClientExtraction, DeliveryCheck, FollowUpKind, OpenItem, ScanMessage, TeamExtraction } from './types'
+import type { ClientExtraction, DeliveryCheck, EtaCheck, FollowUpKind, OpenItem, ScanMessage, TeamExtraction } from './types'
 
 export const EVAL_TODAY = '2026-11-18'
 const AT = '2026-11-18T06:30:00Z' // 12:00 IST
@@ -13,7 +13,9 @@ export type EvalContextMessage = { id?: string; from: 'team' | 'client'; body: s
 export type TeamCase = { id: string; kind: 'team'; input: string; today?: string; context?: EvalContextMessage[]; expected: TeamExtraction }
 export type ClientCase = { id: string; kind: 'client'; input: string; context?: EvalContextMessage[]; open?: OpenItem[]; expected: ClientExtraction }
 export type DeliveryCase = { id: string; kind: 'delivery'; input: string; evidence: 'message' | 'file'; open: OpenItem[]; expected: DeliveryCheck }
-export type EvalCase = TeamCase | ClientCase | DeliveryCase
+/** A client or team message that may give an ETA for open document requests (TODAY = EVAL_TODAY). */
+export type EtaCase = { id: string; kind: 'eta'; from: 'team' | 'client'; input: string; context?: EvalContextMessage[]; open: OpenItem[]; expected: EtaCheck }
+export type EvalCase = TeamCase | ClientCase | DeliveryCase | EtaCase
 
 const P = (item: string, due_date: string | null = null): TeamExtraction['promises'][number] => ({ item, due_date, due_time: null })
 const D = (item: string) => ({ item })
@@ -302,25 +304,127 @@ export const EVAL_CASES: EvalCase[] = [
     open: [open('fu-d12a', 'document', 'Vendor ABC ledger'), open('fu-d12b', 'document', 'Sales register October')],
     expected: { delivered_ids: ['fu-d12a'] },
   },
+  // ------------------------------------------------------------ eta: a date for open document requests (TODAY Wed 18 Nov)
+  {
+    id: 'e01-client-friday',
+    kind: 'eta',
+    from: 'client',
+    input: 'Will send it by Friday',
+    context: [{ from: 'team', body: 'Please share the October bank statement', at: '2026-11-18T05:00:00Z' }],
+    open: [open('fu-e01a', 'document', 'Bank statement October')],
+    expected: { etas: [{ id: 'fu-e01a', due_date: '2026-11-20' }] },
+  },
+  {
+    id: 'e02-client-kal-tak',
+    kind: 'eta',
+    from: 'client',
+    input: 'Sir kal tak bhej dunga',
+    context: [{ from: 'team', body: 'Sir purchase bills for October pending hain', at: '2026-11-18T05:00:00Z' }],
+    open: [open('fu-e02a', 'document', 'Purchase bills October')],
+    expected: { etas: [{ id: 'fu-e02a', due_date: '2026-11-19' }] },
+  },
+  {
+    id: 'e03-team-after-call',
+    kind: 'eta',
+    from: 'team',
+    input: 'As discussed on call, you will share the purchase invoices and the sales register by Monday',
+    open: [open('fu-e03a', 'document', 'Purchase invoices November'), open('fu-e03b', 'document', 'Sales register November'), open('fu-e03c', 'document', 'Form 16')],
+    expected: { etas: [{ id: 'fu-e03a', due_date: '2026-11-23' }, { id: 'fu-e03b', due_date: '2026-11-23' }] },
+  },
+  {
+    id: 'e04-vague-soon',
+    kind: 'eta',
+    from: 'client',
+    input: 'Will send soon',
+    context: [{ from: 'team', body: 'Please share the October bank statement', at: '2026-11-18T05:00:00Z' }],
+    open: [open('fu-e04a', 'document', 'Bank statement October')],
+    expected: { etas: [] },
+  },
+  {
+    id: 'e05-vague-next-week',
+    kind: 'eta',
+    from: 'client',
+    input: 'next week pakka bhej denge',
+    open: [open('fu-e05a', 'document', 'Bank statement October')],
+    expected: { etas: [] },
+  },
+  {
+    id: 'e06-date-for-payment',
+    kind: 'eta',
+    from: 'client',
+    input: 'I will pay the GST by Friday',
+    open: [open('fu-e06a', 'document', 'Bank statement October')],
+    expected: { etas: [] },
+  },
+  {
+    id: 'e07-period-not-eta',
+    kind: 'eta',
+    from: 'client',
+    input: 'Statement till 31.10 attached',
+    open: [open('fu-e07a', 'document', 'Bank statement October')],
+    expected: { etas: [] },
+  },
+  {
+    id: 'e08-two-dates',
+    kind: 'eta',
+    from: 'client',
+    input: 'Bank statement by 25th, invoices I will send tomorrow',
+    open: [open('fu-e08a', 'document', 'Bank statement October'), open('fu-e08b', 'document', 'Sales invoices October')],
+    expected: { etas: [{ id: 'fu-e08a', due_date: '2026-11-25' }, { id: 'fu-e08b', due_date: '2026-11-19' }] },
+  },
+  {
+    id: 'e09-team-request-eod',
+    kind: 'eta',
+    from: 'team',
+    input: 'Please share the rent agreement by EOD',
+    open: [open('fu-e09a', 'document', 'Rent agreement')],
+    expected: { etas: [{ id: 'fu-e09a', due_date: '2026-11-18' }] },
+  },
+  {
+    id: 'e10-meeting-not-eta',
+    kind: 'eta',
+    from: 'client',
+    input: 'Can we do the meeting on Friday?',
+    open: [open('fu-e10a', 'document', 'Bank statement October')],
+    expected: { etas: [] },
+  },
+  {
+    id: 'e11-all-by-saturday',
+    kind: 'eta',
+    from: 'client',
+    input: 'Will share all of these by Saturday',
+    context: [{ from: 'team', body: 'Please share the HDFC statement and the credit card statement for October', at: '2026-11-18T05:00:00Z' }],
+    open: [open('fu-e11a', 'document', 'HDFC bank statement October'), open('fu-e11b', 'document', 'Credit card statement October')],
+    expected: { etas: [{ id: 'fu-e11a', due_date: '2026-11-21' }, { id: 'fu-e11b', due_date: '2026-11-21' }] },
+  },
+  {
+    id: 'e12-only-named-item',
+    kind: 'eta',
+    from: 'client',
+    input: 'Form 16 I will send on Monday, rest I am checking',
+    open: [open('fu-e12a', 'document', 'Form 16'), open('fu-e12b', 'document', 'Rent receipts')],
+    expected: { etas: [{ id: 'fu-e12a', due_date: '2026-11-23' }] },
+  },
 ]
 
 // ---------------------------------------------------------------- helpers for the runner and the tests
 
 /** The case's input as the ScanMessage the extractor sees. */
-export function caseMessage(c: TeamCase | ClientCase): ScanMessage {
+export function caseMessage(c: TeamCase | ClientCase | EtaCase): ScanMessage {
+  const team = c.kind === 'team' || (c.kind === 'eta' && c.from === 'team')
   return {
     message_id: `m-${c.id}`,
     client_id: 'eval-client',
     conversation_id: null,
     body: c.input,
-    direction: c.kind === 'team' ? 'outgoing' : 'incoming',
-    sender_name: c.kind === 'team' ? 'Priya (team)' : 'Ravi (client)',
+    direction: team ? 'outgoing' : 'incoming',
+    sender_name: team ? 'Priya (team)' : 'Ravi (client)',
     message_timestamp: AT,
   }
 }
 
 /** The case's context as ScanMessages, oldest first. */
-export function caseContext(c: TeamCase | ClientCase): ScanMessage[] {
+export function caseContext(c: TeamCase | ClientCase | EtaCase): ScanMessage[] {
   return (c.context ?? []).map((m, i) => ({
     message_id: m.id ?? `m-${c.id}-ctx${i}`,
     client_id: 'eval-client',
@@ -336,6 +440,7 @@ export function caseContext(c: TeamCase | ClientCase): ScanMessage[] {
 export function isPositive(c: EvalCase): boolean {
   if (c.kind === 'team') return c.expected.promises.length + c.expected.document_requests.length > 0
   if (c.kind === 'client') return c.expected.repeat_ask !== null
+  if (c.kind === 'eta') return c.expected.etas.length > 0
   return c.expected.delivered_ids.length > 0
 }
 
@@ -402,6 +507,8 @@ export type CaseScore = {
   documents: Counts
   repeat: Counts & { tn: number }
   delivered: Counts
+  /** ETAs, matched on id and date together. */
+  etas: Counts
   dueDates: { checked: number; right: number }
   notes: string[]
 }
@@ -429,8 +536,8 @@ function matchItems(expected: string[], actual: string[]): [number, number][] {
 const zero = (): Counts => ({ tp: 0, fp: 0, fn: 0 })
 
 /** Scores one case. `actual` is the extractor's output for that case kind. */
-export function scoreCase(c: EvalCase, actual: TeamExtraction | ClientExtraction | DeliveryCheck): CaseScore {
-  const s: CaseScore = { pass: true, promises: zero(), documents: zero(), repeat: { ...zero(), tn: 0 }, delivered: zero(), dueDates: { checked: 0, right: 0 }, notes: [] }
+export function scoreCase(c: EvalCase, actual: TeamExtraction | ClientExtraction | DeliveryCheck | EtaCheck): CaseScore {
+  const s: CaseScore = { pass: true, promises: zero(), documents: zero(), repeat: { ...zero(), tn: 0 }, delivered: zero(), etas: zero(), dueDates: { checked: 0, right: 0 }, notes: [] }
   if (c.kind === 'team') {
     const a = actual as TeamExtraction
     const pm = matchItems(c.expected.promises.map((p) => p.item), a.promises.map((p) => p.item))
@@ -461,6 +568,15 @@ export function scoreCase(c: EvalCase, actual: TeamExtraction | ClientExtraction
     }
     if (s.repeat.fp || s.repeat.fn) s.notes.push(`repeat_ask: expected ${e ? `"${e.item}"` : 'null'}, got ${a ? `"${a.item}"` : 'null'}`)
     s.pass = !s.repeat.fp && !s.repeat.fn
+  } else if (c.kind === 'eta') {
+    const key = (e: { id: string; due_date: string }) => `${e.id}@${e.due_date}`
+    const got = new Set((actual as EtaCheck).etas.map(key))
+    const want = new Set(c.expected.etas.map(key))
+    for (const k of got) if (want.has(k)) s.etas.tp++
+    else s.etas.fp++
+    for (const k of want) if (!got.has(k)) s.etas.fn++
+    if (s.etas.fp || s.etas.fn) s.notes.push(`etas: expected [${[...want].join(', ')}], got [${[...got].join(', ')}]`)
+    s.pass = !s.etas.fp && !s.etas.fn
   } else {
     const got = new Set((actual as DeliveryCheck).delivered_ids)
     const want = new Set(c.expected.delivered_ids)
