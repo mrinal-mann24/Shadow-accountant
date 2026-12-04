@@ -65,6 +65,17 @@ describe('isNudgeText and isAutoTouchText', () => {
     expect(isNudgeText(FIRST_TOUCH_OFFICE.data)).toBe(false)
   })
 
+  it('still recognises the wording retired on 4 Dec 2026 (already sent messages)', () => {
+    expect(isAutoTouchText('Hi, thank you. We have received your request and are working on it. We will update you shortly.')).toBe(true)
+    expect(isAutoTouchText('Thank you, we have received this. We will update it in the books and let you know if anything is missing.')).toBe(true)
+  })
+
+  it('does not take a bare "Noted" or "Thank you" from the team for an automatic message', () => {
+    for (const s of ['Noted', 'Noted.', 'Thank you', 'Thank You.', 'Ok noted', 'Will update you shortly']) {
+      expect(isAutoTouchText(s), s).toBe(false)
+    }
+  })
+
   it('both frames end with a full stop and have one {items} slot', () => {
     for (const f of [NUDGE_FIRST_FRAME, NUDGE_SECOND_FRAME]) {
       expect(f.split('{items}')).toHaveLength(2)

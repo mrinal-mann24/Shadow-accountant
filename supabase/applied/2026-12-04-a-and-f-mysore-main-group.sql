@@ -1,3 +1,5 @@
+-- APPLIED 4 Dec 2026 on Supabase VA (approved in chat). Both A and F groups verified council_enabled = true. Rollback at the end.
+-- The scoring fix in lib/scoring/main-group.ts must be deployed before the next health-score run (07:00 IST).
 -- Written 4 Dec 2026. Data change only (clients.council_enabled), no schema change. Needs approval in chat before it
 -- is run on Supabase VA.
 --

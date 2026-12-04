@@ -13,4 +13,9 @@ describe('mainGroupsOnly', () => {
     const rows = [row('leapmile', null, false), row('leapmile-accounting', 'leapmile', true)]
     expect(mainGroupsOnly(rows).map((r) => r.client_id)).toEqual(['leapmile-accounting'])
   })
+
+  it('scores both groups when the parent and a sub-group are main groups (A and F)', () => {
+    const rows = [row('anf', null, true), row('anf-mysore', 'anf', true), row('anf-other', 'anf', false)]
+    expect(mainGroupsOnly(rows).map((r) => r.client_id)).toEqual(['anf', 'anf-mysore'])
+  })
 })
