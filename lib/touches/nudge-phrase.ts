@@ -19,7 +19,7 @@ export const MAX_PHRASE_ITEMS = 30
 
 export const NUDGE_PHRASE_SYSTEM_PROMPT = `You word reminders that an Indian accounting team sends to its clients on WhatsApp.
 Each item is our team's internal note of a document we asked the client for. Rewrite each one as a short noun phrase
-that fits this sentence: "Hi, a gentle reminder from our side on <phrase>. Please share when you get a chance."
+that fits this sentence: "Hi, reminder for <phrase>. Please share."
 
 Rules:
 - A noun phrase only, starting with "the" (for example "the November bank statement", "the purchase bills for November").

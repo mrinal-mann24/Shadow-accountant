@@ -14,11 +14,9 @@ import { FIRST_TOUCH_OFFICE, isAutoTouchText } from './templates'
 
 describe('nudgeText', () => {
   it('puts the item wording in the first or second frame', () => {
-    expect(nudgeText(['the November bank statement'], 1)).toBe(
-      'Hi, a gentle reminder from our side on the November bank statement. Please share when you get a chance. Thank you.',
-    )
+    expect(nudgeText(['the November bank statement'], 1)).toBe('Hi, reminder for the November bank statement. Please share.')
     expect(nudgeText(['the November bank statement'], 2)).toBe(
-      'Hi, following up on the November bank statement. Please share at the earliest so we can complete your books. Thank you.',
+      'Hi, following up on the November bank statement. Please share at the earliest.',
     )
   })
 
@@ -27,7 +25,7 @@ describe('nudgeText', () => {
     expect(joinItems(['a', 'b'])).toBe('a and b')
     expect(joinItems(['a', 'b', 'c'])).toBe('a, b and c')
     expect(joinItems([])).toBe(GENERIC_PHRASE)
-    expect(nudgeText(['the purchase bills', 'the purchase bills', 'the packing log'], 1)).toContain('on the purchase bills and the packing log.')
+    expect(nudgeText(['the purchase bills', 'the purchase bills', 'the packing log'], 1)).toContain('for the purchase bills and the packing log.')
   })
 })
 
@@ -66,6 +64,8 @@ describe('isNudgeText and isAutoTouchText', () => {
   })
 
   it('still recognises the wording retired on 4 Dec 2026 (already sent messages)', () => {
+    expect(isNudgeText('Hi, a gentle reminder from our side on the GST invoices. Please share when you get a chance. Thank you.')).toBe(true)
+    expect(isNudgeText('Hi, following up on the GST invoices. Please share at the earliest so we can complete your books. Thank you.')).toBe(true)
     expect(isAutoTouchText('Hi, thank you. We have received your request and are working on it. We will update you shortly.')).toBe(true)
     expect(isAutoTouchText('Thank you, we have received this. We will update it in the books and let you know if anything is missing.')).toBe(true)
   })

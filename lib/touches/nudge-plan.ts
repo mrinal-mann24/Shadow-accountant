@@ -165,6 +165,19 @@ export function mentionsItem(body: string, item: string): boolean {
   return hits >= Math.min(2, want.length)
 }
 
+const RECEIPT_ACK = /(?<![\p{L}])(thanks?|thank\s+you|thx|tq)(?![\p{L}])[^.?!\n]{0,20}(?<![\p{L}])for\s+(sharing|sending)(?![\p{L}])|(?<![\p{L}])(received|got\s+the)(?![\p{L}])/iu
+const STILL_WANTED = /n['’]t(?![\p{L}])|(?<![\p{L}])(not|yet|pending|still|please|pls|kindly|share|send|missing)(?![\p{L}])|\?/iu
+
+/**
+ * True when a team message confirms we received something ("Thanks for sharing the bank statements", "Received the
+ * invoices"), not a chase. 4 Dec 2026, Ayurpet: "Thanks for sharing the Bank Statements" was read as a chase, so the
+ * client got a reminder for the statement they had just sent. "Not received yet, please share" is still a chase.
+ */
+export function isReceiptAck(body: string | null | undefined): boolean {
+  const t = (body ?? '').normalize('NFKC')
+  return RECEIPT_ACK.test(t) && !STILL_WANTED.test(t)
+}
+
 // ---------------------------------------------------------------- plan
 
 function attempts(ledger: NudgeLedger, followUpId: string): SentNudge[] {
@@ -222,6 +235,12 @@ export function planNudges(i: NudgePlanInput): NudgePlan {
         skipped.push({ followUpId: it.followUpId, reason: 'sensitive item' })
         continue
       }
+      // Our team already confirmed receiving it ("Thanks for sharing the bank statements"): never chase or escalate it,
+      // even while the follow-ups job has not closed the item yet.
+      if (teamMsgs.some((m) => time(m.at) > askedMs && isReceiptAck(m.body) && mentionsItem(m.body, it.item))) {
+        skipped.push({ followUpId: it.followUpId, reason: 'team confirmed received' })
+        continue
+      }
       if (askedMs < startMs) {
         skipped.push({ followUpId: it.followUpId, reason: 'asked before nudges started' })
         continue
@@ -247,7 +266,9 @@ export function planNudges(i: NudgePlanInput): NudgePlan {
         skipped.push({ followUpId: it.followUpId, reason: 'too old' })
         continue
       }
-      const chases = teamMsgs.filter((m) => time(m.at) > askedMs && mentionsItem(m.body, it.item)).map((m) => time(m.at))
+      const chases = teamMsgs
+        .filter((m) => time(m.at) > askedMs && !isReceiptAck(m.body) && mentionsItem(m.body, it.item))
+        .map((m) => time(m.at))
       const lastChaseMs = Math.max(-Infinity, ...chases)
       const refMs = Math.max(askedMs, lastNudgeMs, lastChaseMs, hold)
       if (repliedAfter(refMs)) {

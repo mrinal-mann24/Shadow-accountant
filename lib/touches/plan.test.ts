@@ -111,6 +111,25 @@ describe('planTouches: first touch', () => {
     expect(r.skipped).toEqual([{ messageId: 'a', reason: 'team replied' }])
   })
 
+  it('sends nothing for a client message within 15 minutes after a team message (HealthyChef, 4 Dec)', () => {
+    // Our invoice at minute 0, the client's payment receipt a minute later.
+    const r = plan({ messages: [msg('t1', 0, 'team'), msg('r', 1)], labels: { r: 'data' }, nowMinute: 7 })
+    expect(r.planned).toEqual([])
+    expect(r.skipped).toEqual([{ messageId: 'r', reason: 'team active' }])
+  })
+
+  it('still plans a first touch for a client message more than 15 minutes after the team message', () => {
+    const r = plan({ messages: [msg('t1', 0, 'team'), msg('a', 16)], labels: { a: 'query' }, nowMinute: 22 })
+    expect(r.planned).toHaveLength(1)
+    expect(r.planned[0]).toMatchObject({ kind: 'first', messageId: 'a', label: 'query' })
+  })
+
+  it('skips the early line but touches a later qualifying line of the same ask', () => {
+    const r = plan({ messages: [msg('t1', 0, 'team'), msg('r', 1), msg('q', 20)], labels: { r: 'data', q: 'question' }, nowMinute: 26 })
+    expect(r.planned).toHaveLength(1)
+    expect(r.planned[0]).toMatchObject({ messageId: 'q', label: 'question' })
+  })
+
   it('plans one touch for several lines in a row, on the first qualifying line', () => {
     const r = plan({
       messages: [msg('a', 0), msg('b', 1), msg('c', 2)],
@@ -136,9 +155,9 @@ describe('planTouches: first touch', () => {
   it('gives a new first touch to a new question after a team reply (new ask)', () => {
     const ledger = ledgerWith('a', { messageId: 'a' })
     const r = plan({
-      messages: [msg('a', 0), msg('x', 5, 'touch'), msg('t1', 20, 'team'), msg('b', 30)],
+      messages: [msg('a', 0), msg('x', 5, 'touch'), msg('t1', 20, 'team'), msg('b', 40)],
       labels: { a: 'query', b: 'compliance' },
-      nowMinute: 36,
+      nowMinute: 46,
       ledger,
     })
     expect(r.planned).toEqual([
@@ -195,7 +214,7 @@ describe('planTouches: first touch', () => {
 
   it('handles unordered input', () => {
     const r = plan({
-      messages: [msg('c', 2), msg('t1', -5, 'team'), msg('b', 1), msg('a', 0), msg('z', -10)],
+      messages: [msg('c', 2), msg('t1', -20, 'team'), msg('b', 1), msg('a', 0), msg('z', -25)],
       labels: { a: 'question', b: 'query', c: 'query', z: 'query' },
       nowMinute: 7,
     })

@@ -3,10 +3,15 @@
 // va-bot (isNudgeText, used by isAutoTouchText): it must never count as a human team reply or as a new document ask.
 // Pure and client-safe. The model call is in nudge-phrase.ts.
 
-/** First nudge on the items. {items} is the joined item wording. */
-export const NUDGE_FIRST_FRAME = 'Hi, a gentle reminder from our side on {items}. Please share when you get a chance. Thank you.'
+/** First nudge on the items. {items} is the joined item wording. Short on purpose (4 Dec 2026: longer read as AI). */
+export const NUDGE_FIRST_FRAME = 'Hi, reminder for {items}. Please share.'
 /** Second (last) nudge. */
-export const NUDGE_SECOND_FRAME = 'Hi, following up on {items}. Please share at the earliest so we can complete your books. Thank you.'
+export const NUDGE_SECOND_FRAME = 'Hi, following up on {items}. Please share at the earliest.'
+/** Frames used before 4 Dec 2026: never sent again, still recognised in messages already sent. */
+const RETIRED_FRAMES = [
+  'Hi, a gentle reminder from our side on {items}. Please share when you get a chance. Thank you.',
+  'Hi, following up on {items}. Please share at the earliest so we can complete your books. Thank you.',
+]
 
 /** Longest item wording kept, in characters. */
 export const MAX_PHRASE_CHARS = 80
@@ -44,7 +49,7 @@ function framePattern(frame: string): RegExp {
   return new RegExp(`^${escape(before)}.{1,${MAX_PHRASE_CHARS * 4}}${escape(after.replace(/\.$/, ''))}\\.?$`, 'u')
 }
 
-const FRAMES = [framePattern(NUDGE_FIRST_FRAME), framePattern(NUDGE_SECOND_FRAME)]
+const FRAMES = [NUDGE_FIRST_FRAME, NUDGE_SECOND_FRAME, ...RETIRED_FRAMES].map(framePattern)
 
 /**
  * True when a message is one of our nudges (the fixed frame around any item wording, ignoring case and spacing).

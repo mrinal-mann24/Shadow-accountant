@@ -4,6 +4,7 @@ import { touchText } from './templates'
 import {
   MAX_AGE_MS,
   QUALIFYING_LABELS,
+  TEAM_ACTIVE_MS,
   WAIT_MS,
   type Ledger,
   type LedgerEntry,
@@ -109,7 +110,15 @@ function pickTarget(
   enabledAtMs: number,
   skipped: TouchSkip[],
 ): PlannedTouch | null {
+  // Times of human team messages: a first touch is never sent for a client message that came soon after one.
+  const teamTimes =
+    kind === 'first' ? i.messages.filter((m) => m.from === 'team').map((m) => time(m.at)).filter((t) => !Number.isNaN(t)) : []
   for (const m of candidates) {
+    const at0 = time(m.at)
+    if (teamTimes.some((t) => t <= at0 && at0 - t <= TEAM_ACTIVE_MS)) {
+      skipped.push({ messageId: m.id, reason: 'team active' })
+      continue
+    }
     const label = i.labels.get(m.id)
     if (!label) {
       skipped.push({ messageId: m.id, reason: 'unlabelled' })

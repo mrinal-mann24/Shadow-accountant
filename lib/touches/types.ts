@@ -64,6 +64,11 @@ export type PlannedTouch = {
 
 /** No automatic reply until a client message has waited this long without a team reply (interns may be typing). */
 export const WAIT_MS = 5 * 60_000
+/**
+ * A client message that comes this soon after a human team message gets no first touch: a person is already in the
+ * conversation (4 Dec 2026, HealthyChef: payment receipt a minute after our invoice got "we will update the books").
+ */
+export const TEAM_ACTIVE_MS = 15 * 60_000
 /** A client message older than this never gets an automatic reply (missed runs, history). */
 export const MAX_AGE_MS = 2 * 60 * 60_000
 /** Ledger entries are kept this long. */

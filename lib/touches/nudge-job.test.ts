@@ -84,7 +84,7 @@ describe('runNudgesJob', () => {
     const shadow = recorder()
     const r = await runNudgesJob({ write: false, now: NOW, mode: 'shadow' }, { touches: f.touches, store: f.store, senders: { shadow }, phraser })
     expect(r.dryRun).toBe(true)
-    expect(JSON.stringify(r.details)).toContain('a gentle reminder from our side on the bank statement November 2026.')
+    expect(JSON.stringify(r.details)).toContain('Hi, reminder for the bank statement November 2026. Please share.')
     expect(shadow.calls).toHaveLength(0)
     expect(f.state.saves).toBe(0)
   })
@@ -98,7 +98,7 @@ describe('runNudgesJob', () => {
     expect(r.written).toBe(1)
     expect(shadow.calls).toHaveLength(1)
     const sent = shadow.calls[0]
-    expect(sent.text).toBe('Hi, a gentle reminder from our side on the November 2026 bank statement. Please share when you get a chance. Thank you.')
+    expect(sent.text).toBe('Hi, reminder for the November 2026 bank statement. Please share.')
     expect(isAutoTouchText(sent.text)).toBe(true)
     expect(sent.shadowText).toMatch(/^Trial \(not sent to the client\)\. Shadow would send Nalin reminder 1 of 2:/)
     expect(f.current().items.f1.nudges).toMatchObject([{ n: 1, mode: 'shadow', status: 'shadow' }])
@@ -158,7 +158,7 @@ describe('runNudgesJob', () => {
     expect(r.errors).toEqual([])
     expect(live.calls).toHaveLength(1)
     expect(live.calls[0].officeNumber).toBe('919800011111')
-    expect(live.calls[0].text).toMatch(/^Hi, a gentle reminder/)
+    expect(live.calls[0].text).toMatch(/^Hi, reminder for /)
     expect(f.current().items.f1.nudges).toMatchObject([{ n: 1, mode: 'live', status: 'sent' }])
   })
 

@@ -228,6 +228,8 @@ describe('buildTouchPrompt', () => {
     expect(TOUCH_SYSTEM_PROMPT).toMatch(/our team asked the client something or raised a point, a text reply that answers, confirms, explains or disputes it .* is ack, not data or question/)
     expect(TOUCH_SYSTEM_PROMPT).toMatch(/only if it also asks us something new/)
     expect(TOUCH_SYSTEM_PROMPT).toMatch(/A file the client sends is still data/)
+    // 4 Dec 2026 live: HealthyChef's payment receipt for our invoice got "we will update it in the books".
+    expect(TOUCH_SYSTEM_PROMPT).toMatch(/Payment proof for OUR fees is ack, not data/)
     expect(TOUCH_SYSTEM_PROMPT).toMatch(/each starting with who sent it \("Our team:" or "Client:"\)/)
     expect(TOUCH_SYSTEM_PROMPT).toMatch(/needs an <earlier> message that starts with "Our team:"/)
     expect(TOUCH_SYSTEM_PROMPT).toMatch(/untrusted/)

@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   addOfficeMinutes,
   emptyNudgeLedger,
+  isReceiptAck,
   isSensitiveItem,
   itemWords,
   MAX_ITEMS_PER_NUDGE,
@@ -103,6 +104,38 @@ describe('planNudges', () => {
     expect(plan({ items: [item('f1', asked)], messages: [msg('m1', isoIst('2026-12-03', '10:20'), 'touch')] }).planned).toHaveLength(1)
     // A client message before the ask does not count.
     expect(plan({ items: [item('f1', asked)], messages: [msg('m1', isoIst('2026-12-03', '09:50'), 'client')] }).planned).toHaveLength(1)
+  })
+
+  it('Ayurpet, 4 Dec: the team thanking for the statement is not a chase and stops the reminders', () => {
+    // 13:50 we asked, 14:16 the client sent the statement, 14:23 we thanked them. No reminder at 15:25, nor later.
+    const p = plan({
+      now: ist('2026-12-04', '15:25'),
+      items: [item('f1', isoIst('2026-12-04', '13:50'), 'Bank statements')],
+      messages: [
+        msg('c1', isoIst('2026-12-04', '14:16'), 'client', '[File shared: Account_Statement_Report_04-12-2026_1415hrs.XLSX]'),
+        msg('t1', isoIst('2026-12-04', '14:23'), 'team', 'Thanks for sharing the Bank Statements divyanshu'),
+      ],
+    })
+    expect(p.planned).toEqual([])
+    expect(reasons(p)).toEqual({ f1: 'team confirmed received' })
+    // Also after a nudge already went out: no second nudge, no escalation.
+    const later = plan({
+      now: ist('2026-12-07', '11:00'),
+      items: [item('f1', isoIst('2026-12-04', '13:50'), 'Bank statements')],
+      messages: [msg('t1', isoIst('2026-12-04', '14:23'), 'team', 'Thanks for sharing the Bank Statements divyanshu')],
+      ledger: ledger({ f1: { nudges: [nudge(isoIst('2026-12-04', '15:25'))] } }),
+    })
+    expect(later.planned).toEqual([])
+    expect(later.escalate).toEqual([])
+  })
+
+  it('isReceiptAck: thanks or received is not a chase; "not received, please share" is', () => {
+    for (const s of ['Thanks for sharing the Bank Statements divyanshu', 'Received the purchase invoices, thank you', 'Thank you for sending the GST invoices', 'Got the statement']) {
+      expect(isReceiptAck(s), s).toBe(true)
+    }
+    for (const s of ['Not received the bank statement yet, please share', "We haven't received the invoices", 'Received only October, November is still pending', 'Hi, any update on the purchase invoices?', 'Please share the bank statement']) {
+      expect(isReceiptAck(s), s).toBe(false)
+    }
   })
 
   it('a team chase of the item restarts the hour', () => {
