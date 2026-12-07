@@ -7,7 +7,7 @@ import { SeniorFilter } from '@/components/clients/senior-filter'
 import { toRowView } from '@/components/clients/view'
 import { requireUser } from '@/lib/auth/session'
 import { canSeeAllClients } from '@/lib/auth/roles'
-import { listClients, listVas } from '@/lib/data'
+import { getPaymentDue, listClients, listVas } from '@/lib/data'
 import { groupClients, parseClientTab, subgroupCount, type ClientTab } from '@/lib/data/client-groups'
 import { cn } from '@/lib/utils'
 
@@ -36,7 +36,8 @@ export default async function ClientsPage({
   ])
   const grouped = groupClients(clients, { search: q })
   const now = new Date()
-  const rows = grouped[tab].map((g) => toRowView(g, now))
+  const payments = await getPaymentDue(user, grouped[tab].map((g) => g.client), now)
+  const rows = grouped[tab].map((g) => toRowView(g, now, payments.get(g.client.id) ?? null))
   const subs = subgroupCount(grouped[tab])
 
   const href = (t: ClientTab) => {

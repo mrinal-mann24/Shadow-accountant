@@ -8,6 +8,8 @@ import { cn } from '@/lib/utils'
 import { AVATAR_CLASSES, GRID_NO_SENIOR, GRID_WITH_SENIOR, TONE_BAR, TONE_CHIP } from './grid'
 import type { ClientRowView } from './view'
 
+const PAYMENT_TONE = { due: 'text-warning', paid: 'text-success', none: 'text-muted-foreground' } as const
+
 export function ClientGroupRow({ row, showSenior }: { row: ClientRowView; showSenior: boolean }) {
   const [open, setOpen] = useState(row.defaultOpen)
   const panelId = useId()
@@ -136,6 +138,17 @@ export function ClientGroupRow({ row, showSenior }: { row: ClientRowView; showSe
             <span className="truncate">No messages yet</span>
           )}
           {row.waitingForReply && <span className="text-xs text-destructive">Waiting for reply</span>}
+        </span>
+
+        <span className="hidden min-w-0 flex-col text-[13px] xl:flex" title={row.payment?.title}>
+          {row.payment && (
+            <>
+              <span className={cn('truncate font-medium', PAYMENT_TONE[row.payment.tone])}>
+                {row.payment.text}
+              </span>
+              {row.payment.detail && <span className="truncate text-xs text-muted-foreground">{row.payment.detail}</span>}
+            </>
+          )}
         </span>
       </div>
 

@@ -12,6 +12,7 @@ export { getTeamOverview, getSystemHealth, getCouncilUsage, retryProcessing } fr
 export { listFollowUps, listDueFollowUps, followUpAction } from './followups'
 export { saveClientTranscript } from './transcripts'
 export { getClientScope, changeClientScope, SCOPE_EDIT_ROLES } from './client-scope'
+export { getPaymentDue } from './payment-due'
 export {
   getOpsLinkData,
   getOpsLinks,

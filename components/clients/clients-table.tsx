@@ -29,6 +29,7 @@ export function ClientsTable({
         <span>Open</span>
         <span>Health</span>
         <span>Last message</span>
+        <span>Payment</span>
       </div>
       <ul>
         {rows.map((r) => (

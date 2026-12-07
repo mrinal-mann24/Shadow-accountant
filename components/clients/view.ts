@@ -3,6 +3,8 @@
 import { formatAgo, formatDateTime, formatDelta, healthTone, type HealthTone } from '@/components/accountant/logic'
 import { hasHubspotDeal, initialsOf, type ClientGroup } from '@/lib/data/client-groups'
 import { isActiveClient } from '@/lib/data/client-status'
+import { todayIst } from '@/lib/gtm/logic'
+import { paymentLabel, type PaymentDue, type PaymentLabel } from '@/lib/payments/due'
 import { AVATAR_CLASSES } from './grid'
 
 export type SubgroupView = {
@@ -32,6 +34,8 @@ export type ClientRowView = {
   lastLabel: string
   lastTitle: string
   waitingForReply: boolean
+  /** From the renewal flow and the HubSpot Next Renewal Date; null when there is nothing to show. */
+  payment: PaymentLabel | null
   badge: 'no-deal' | 'subgroup' | null
   defaultOpen: boolean
   subgroups: SubgroupView[]
@@ -43,7 +47,7 @@ function tintOf(id: string): number {
   return h % AVATAR_CLASSES.length
 }
 
-export function toRowView(g: ClientGroup, now: Date): ClientRowView {
+export function toRowView(g: ClientGroup, now: Date, payment: PaymentDue | null = null): ClientRowView {
   const c = g.client
   return {
     id: c.id,
@@ -63,6 +67,7 @@ export function toRowView(g: ClientGroup, now: Date): ClientRowView {
     lastLabel: g.lastMessageAt ? formatAgo(g.lastMessageAt, now) : '',
     lastTitle: g.lastMessageAt ? formatDateTime(g.lastMessageAt) : '',
     waitingForReply: g.waitingForReply,
+    payment: payment ? paymentLabel(payment, todayIst(now.getTime())) : null,
     badge: g.orphan ? 'subgroup' : g.tab === 'other' && !hasHubspotDeal(c) ? 'no-deal' : null,
     defaultOpen: g.matchedBySubgroup,
     subgroups: g.subgroups.map((s) => ({
