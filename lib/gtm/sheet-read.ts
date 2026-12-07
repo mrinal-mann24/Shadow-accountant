@@ -99,6 +99,15 @@ export function parseRupees(s: string | undefined): number | undefined {
   return Number.isFinite(n) ? n * mult : undefined
 }
 
+/** An amount cell such as "20000", "20,000", "Rs 20,000" or "₹20k"; undefined when blank or not a number. */
+export function parseAmount(s: string | undefined): number | undefined {
+  const t = String(s ?? '').trim()
+  if (!t) return undefined
+  const plain = t.replace(/,/g, '')
+  if (/^\d+(?:\.\d+)?$/.test(plain)) return Number(plain)
+  return parseRupees(/^(?:rs|inr|₹)/i.test(t) ? t : `Rs ${t}`)
+}
+
 /* ---------- history (Sheet1 "Latest update", newest first) ---------- */
 
 /** Split "Latest update" on " | ", drop the "Earlier: " prefix and blanks, keep the order (newest first). */
@@ -417,6 +426,7 @@ function partnerRows(grid: unknown): PartnerRef[] {
       owner: opt(r.get('Owner')),
       terms: opt(terms),
       rate: parseRupees(terms),
+      paid: parseAmount(r.get('Paid (Rs)') || r.get('Paid')),
       update: opt(r.get('Latest update')),
       flags: [],
       referralList: [],

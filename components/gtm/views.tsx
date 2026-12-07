@@ -1,16 +1,18 @@
 'use client'
 // Shadow GTM pages other than Kanban, Weekly and Chat: Funnel, Likely to convert, Channel partners, Non-restaurant, Social agitation,
 // Sentiment and the Stage guide. Same counting rules as Raghav's CRM (lib/gtm/logic.ts).
-import { useEffect, useMemo, useState } from 'react'
-import { ChevronDown } from 'lucide-react'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { ChevronDown, X } from 'lucide-react'
 import { EmptyState } from '@/components/admin/states'
 import { APPENDIX, PATHS, PATH_DESC, SCORE_RUBRIC, SENTIMENT_COLUMNS } from '@/lib/gtm/constants'
 import { boardColumns, funnelStats, isOverdue, partnerSummary, rupees } from '@/lib/gtm/logic'
+import { channelTotals, partnerStats } from '@/lib/gtm/partner-board'
 import type { Lead, Partner, SocialPost, WaMetrics, WaSentiment } from '@/lib/gtm/types'
 import { cn } from '@/lib/utils'
 import { FiltersBar, ModeBar, useFilteredLeads } from './board'
+import { LeadsByStage, PartnerJourney, PartnerTotals, Payouts } from './partners-board'
 import { useGtm } from './provider'
-import { GtmTitle, Kpi, leadRowProps, Pill, sentimentTone, verdictTone } from './ui'
+import { GtmTitle, Kpi, leadRowProps, Pill, Segmented, sentimentTone, verdictTone } from './ui'
 
 function Card({ title, description, action, children, className }: { title?: React.ReactNode; description?: React.ReactNode; action?: React.ReactNode; children: React.ReactNode; className?: string }) {
   return (
@@ -192,12 +194,67 @@ function ScoreBar({ score, verdict }: { score: number; verdict: string }) {
 
 /* ---------------- Channel partners ---------------- */
 
+type PartnerTab = 'journey' | 'leads' | 'payouts' | 'details'
+
 export function PartnersView() {
   const { data } = useGtm()
+  const [tab, setTab] = useState<PartnerTab>('journey')
+  const [open, setOpen] = useState<string | null>(null)
+  const openRef = useRef<HTMLDivElement>(null)
+  const stats = useMemo(() => data.partners.map((p) => partnerStats(p, data.leads)), [data.partners, data.leads])
+  const totals = useMemo(() => channelTotals(stats), [stats])
+  const opened = open ? data.partners.find((p) => p.name === open) : undefined
+
+  // Keyed on the name, not the partner object: a Sheet refresh makes new objects and must not scroll the page again.
+  useEffect(() => {
+    if (!open) return
+    const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    openRef.current?.scrollIntoView({ behavior: reduce ? 'auto' : 'smooth', block: 'start' })
+  }, [open])
+
   return (
     <div className="flex flex-col gap-5">
-      <GtmTitle title="Channel partners" description="Who referred which leads, what counts for the referral fee, and what is owed." />
-      {data.partners.length ? data.partners.map((p, i) => <PartnerCard key={`${p.name}-${i}`} partner={p} />) : <EmptyState>No channel partners in the CRM.</EmptyState>}
+      <GtmTitle
+        title="Channel partners"
+        description={`${data.partners.length} partners, ${totals.leads} referred leads. Who referred which leads, where they are, and what is owed.`}
+      >
+        <Segmented<PartnerTab>
+          label="Channel partners view"
+          value={tab}
+          onChange={(v) => {
+            setTab(v)
+            setOpen(null)
+          }}
+          options={[
+            { value: 'journey', label: 'Partner journey' },
+            { value: 'leads', label: 'Leads by stage' },
+            { value: 'payouts', label: 'Payouts' },
+            { value: 'details', label: 'All details' },
+          ]}
+        />
+      </GtmTitle>
+      {!data.partners.length ? (
+        <EmptyState>No channel partners in the CRM.</EmptyState>
+      ) : tab === 'details' ? (
+        data.partners.map((p, i) => <PartnerCard key={`${p.name}-${i}`} partner={p} />)
+      ) : (
+        <div>
+          <PartnerTotals totals={totals} />
+          {tab === 'journey' && <PartnerJourney stats={stats} onOpen={setOpen} />}
+          {tab === 'leads' && <LeadsByStage stats={stats} />}
+          {tab === 'payouts' && <Payouts stats={stats} totals={totals} onOpen={setOpen} />}
+          {opened && (
+            <div ref={openRef} className="mt-5 scroll-mt-4">
+              <div className="mb-2 flex justify-end">
+                <button type="button" onClick={() => setOpen(null)} className="inline-flex items-center gap-1 text-[13px] text-muted-foreground hover:text-foreground">
+                  <X className="size-4" aria-hidden /> Close {opened.name}
+                </button>
+              </div>
+              <PartnerCard partner={opened} />
+            </div>
+          )}
+        </div>
+      )}
     </div>
   )
 }

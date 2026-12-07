@@ -6,6 +6,7 @@ import {
   noteDate,
   outletPoints,
   outletsOf,
+  parseAmount,
   parseNum,
   parsePredictors,
   parseRupees,
@@ -422,6 +423,21 @@ describe('channel partners', () => {
     })
     expect(data.partners[1]).not.toHaveProperty('contact')
     expect(data.partners[1].rate).toBe(15000)
+  })
+
+  it('reads an optional Paid (Rs) column; blank or missing means not tracked (7 Dec 2026)', () => {
+    expect(data.partners[0]).not.toHaveProperty('paid')
+    const rows = [{ ...PARTNERS[0], 'Paid (Rs)': '20,000' }, { ...PARTNERS[1], 'Paid (Rs)': '' }]
+    const d = crmFromSheet({ ...TABS, partners: grid([...PARTNER_HEAD, 'Paid (Rs)'], rows) }, NOW)
+    expect(d.partners[0].paid).toBe(20000)
+    expect(d.partners[1]).not.toHaveProperty('paid')
+    const plain = crmFromSheet({ ...TABS, partners: grid([...PARTNER_HEAD, 'Paid'], [{ ...PARTNERS[0], Paid: 'Rs 5,000' }]) }, NOW)
+    expect(plain.partners[0].paid).toBe(5000)
+  })
+
+  it('parseAmount reads plain and rupee amounts', () => {
+    expect([parseAmount('20000'), parseAmount('20,000'), parseAmount('Rs 20,000'), parseAmount('₹20k'), parseAmount('15k')]).toEqual([20000, 20000, 20000, 20000, 15000])
+    expect([parseAmount(''), parseAmount(undefined), parseAmount('not paid')]).toEqual([undefined, undefined, undefined])
   })
 
   it('matches by Lead match key first, else by first name in Referred by or the lead source', () => {
