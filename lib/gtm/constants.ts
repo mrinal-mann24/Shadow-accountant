@@ -66,6 +66,12 @@ export const PATH_DESC: Record<string, string> = { R: 'Recon', VA: 'Full stack',
 export const STUCK = ['Demo or travel delay', 'Awaiting data access', 'Need partner approval', 'Demo pending'] as const
 
 export const ONBOARDING_TARGET = 30
+
+/** A lead note's type in the edit form; Call and Meeting prefix the note so the timeline tags it. */
+export const NOTE_KINDS = ['Update', 'Call', 'Meeting'] as const
+export type NoteKind = (typeof NOTE_KINDS)[number]
+/** How far back a lead note may be dated (a call or meeting noted later). */
+export const NOTE_DATE_MAX_DAYS_BACK = 90
 export const DEFAULT_REFERRAL_RATE = 10000
 
 export const APPENDIX = {

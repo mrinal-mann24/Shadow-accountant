@@ -1,7 +1,7 @@
 import { a1, appendRow, writeCells } from '@/lib/gtm/google'
 import { gtmApiUser, gtmErrorResponse, readJson } from '@/lib/gtm/guard'
 import { todayIst } from '@/lib/gtm/logic'
-import { parseUpdateRequest } from '@/lib/gtm/requests'
+import { checkNoteDate, parseUpdateRequest } from '@/lib/gtm/requests'
 import { TAB_NAMES } from '@/lib/gtm/sheet-read'
 import { planLeadCreate, planLeadEdit, type CellWrite, type EditPlan } from '@/lib/gtm/sheet-write'
 import { getLeadGrid } from '@/lib/gtm/source'
@@ -9,7 +9,7 @@ import type { LeadUpdates } from '@/lib/gtm/types'
 
 export const dynamic = 'force-dynamic'
 
-type Edit = { row: number; firm: string; updates: LeadUpdates; note: string; log: string }
+type Edit = { row: number; firm: string; updates: LeadUpdates; note: string; log: string; noteDate?: string }
 type Create = { create: true; firm: string; updates: LeadUpdates; note: string; log: string; owner: string; leadSource?: string }
 
 // Shadow GTM: edit a lead (or add one) in the CRM Google Sheet. Only the six columns Raghav's CRM edits are allowed,
@@ -35,7 +35,10 @@ export async function POST(req: Request): Promise<Response> {
     }
 
     const e = req0 as Edit
-    const res = await apply(planLeadEdit({ grid, row: e.row, firm: e.firm, updates: e.updates, note: e.note, log: e.log, todayIso }))
+    // The note may be dated to the day of the call or meeting it records; the whole entry takes that date.
+    const day = checkNoteDate(e.noteDate, todayIso)
+    if (!day.ok) return Response.json({ error: day.error }, { status: 400 })
+    const res = await apply(planLeadEdit({ grid, row: e.row, firm: e.firm, updates: e.updates, note: e.note, log: e.log, todayIso: day.date }))
     return res instanceof Response ? res : Response.json({ ok: true, row: res })
   } catch (err) {
     return gtmErrorResponse(err, 'save to the Sheet')

@@ -1,7 +1,7 @@
 // Shadow GTM: checks what the browser sends before it is passed to the CRM app. Only the Sheet columns the CRM screen
 // edits are allowed, every text has a size cap, and each change is signed with the Shadow user's name.
 import { z } from 'zod'
-import { STAGES } from './constants'
+import { NOTE_DATE_MAX_DAYS_BACK, STAGES } from './constants'
 import { EDITABLE_FIELDS } from './types'
 
 const STATUSES = [...STAGES, 'Demo scheduled', 'Demo completed'] as const
@@ -28,7 +28,25 @@ const editSchema = z.object({
   updates: updatesSchema,
   note: text(4000).optional().default(''),
   log: text(500).optional().default(''),
+  /** The day the note is about (a call or meeting on an earlier day). Blank: today. */
+  noteDate: z
+    .string()
+    .trim()
+    .regex(/^$|^\d{4}-\d{2}-\d{2}$/, 'noteDate must look like 2026-12-07')
+    .optional(),
 })
+
+/** The note's date (YYYY-MM-DD), or an error: a real day, not after today, at most NOTE_DATE_MAX_DAYS_BACK back. */
+export function checkNoteDate(noteDate: string | undefined, todayIso: string): { ok: true; date: string } | { ok: false; error: string } {
+  const d = (noteDate ?? '').trim()
+  if (!d) return { ok: true, date: todayIso }
+  const ms = Date.parse(`${d}T00:00:00Z`)
+  if (Number.isNaN(ms) || new Date(ms).toISOString().slice(0, 10) !== d) return { ok: false, error: 'The note date is not a real date.' }
+  if (d > todayIso) return { ok: false, error: 'The note date cannot be in the future.' }
+  const oldest = new Date(Date.parse(`${todayIso}T00:00:00Z`) - NOTE_DATE_MAX_DAYS_BACK * 86_400_000).toISOString().slice(0, 10)
+  if (d < oldest) return { ok: false, error: `The note date can be at most ${NOTE_DATE_MAX_DAYS_BACK} days back.` }
+  return { ok: true, date: d }
+}
 
 const createSchema = z.object({
   create: z.literal(true),
@@ -54,11 +72,11 @@ export function parseUpdateRequest(body: unknown, user: GtmUser): { ok: true; up
   }
   const p = editSchema.safeParse(body)
   if (!p.success) return { ok: false, error: firstIssue(p.error) }
-  const { row, firm, updates, note, log } = p.data
+  const { row, firm, updates, note, log, noteDate } = p.data
   if (!Object.keys(updates).length && !note) return { ok: false, error: 'Nothing to save.' }
   // Every change is signed, even one sent with no log line.
   const signed = log ? `${log} (${by})` : Object.keys(updates).length ? `Updated ${Object.keys(updates).join(', ')} ${by}` : `Note added ${by}`
-  return { ok: true, upstream: { row, firm, updates, note, log: signed } }
+  return { ok: true, upstream: { row, firm, updates, note, log: signed, ...(noteDate ? { noteDate } : {}) } }
 }
 
 const chatSchema = z.object({

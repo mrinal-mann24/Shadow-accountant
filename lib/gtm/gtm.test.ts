@@ -16,7 +16,7 @@ import {
   stageColumns,
   todayIst,
 } from './logic'
-import { parseChatRequest, parseDraftRequest, parseUpdateRequest, VALIDATED_FIELDS, ALL_EDITABLE_FIELDS } from './requests'
+import { checkNoteDate, parseChatRequest, parseDraftRequest, parseUpdateRequest, VALIDATED_FIELDS, ALL_EDITABLE_FIELDS } from './requests'
 import { buildSheets, computeWeekly, makeXlsx, parseNoteDate, stageHit, weekNo } from './weekly'
 import type { Lead } from './types'
 
@@ -132,6 +132,15 @@ describe('edits', () => {
     expect(n.timeline[0]).toMatchObject({ date: TODAY, who: ['Asha'], items: [{ text: 'Moved', source: 'Shadow GTM' }] })
     expect(l.timeline).toEqual([])
   })
+  it('applyUpdate puts a note dated to an earlier day under that day, newest first', () => {
+    const one = applyUpdate(l, {}, undefined, 'Called', TODAY, 'Asha')
+    const two = applyUpdate(one, {}, undefined, 'Meeting: met the owner', '2026-12-02', 'Asha')
+    expect(two.timeline.map((e) => e.date)).toEqual([TODAY, '2026-12-02'])
+    const three = applyUpdate(two, {}, undefined, 'Call: spoke again', '2026-12-03', 'Asha')
+    expect(three.timeline.map((e) => e.date)).toEqual([TODAY, '2026-12-03', '2026-12-02'])
+    const same = applyUpdate(three, {}, undefined, 'Meeting: follow up', '2026-12-02', 'Asha')
+    expect(same.timeline[2].items.map((i) => i.text)).toEqual(['Meeting: follow up', 'Meeting: met the owner'])
+  })
   it('lets any card move to any column, Pilot included', () => {
     expect(dropStatus(l, 'Pilot', 'stage')).toEqual({ status: 'Pilot' })
     expect(dropStatus({ ...l, onboarded: '2 Dec' }, 'Pilot', 'stage')).toEqual({ status: 'Pilot' })
@@ -170,6 +179,18 @@ describe('requests', () => {
     expect(parseUpdateRequest({ row: 7, firm: 'D', updates: { Status: 'Paying' } }, user).ok).toBe(false)
     expect(parseUpdateRequest({ row: 7, firm: 'D', updates: { ETA: '2026-12-09' } }, user).ok).toBe(false)
     expect(parseUpdateRequest({ row: 7, firm: 'D', updates: {} }, user).ok).toBe(false)
+  })
+  it('passes a note date through, and checks it: real, not in the future, at most 90 days back', () => {
+    const r = parseUpdateRequest({ row: 7, firm: 'D', updates: {}, note: 'Meeting: met the owner', noteDate: '2026-12-03' }, user)
+    expect(r.ok && (r.upstream as { noteDate?: string }).noteDate).toBe('2026-12-03')
+    expect(parseUpdateRequest({ row: 7, firm: 'D', updates: {}, note: 'x', noteDate: '3-Dec-26' }, user).ok).toBe(false)
+    expect(checkNoteDate(undefined, TODAY)).toEqual({ ok: true, date: TODAY })
+    expect(checkNoteDate('', TODAY)).toEqual({ ok: true, date: TODAY })
+    expect(checkNoteDate('2026-12-01', TODAY)).toEqual({ ok: true, date: '2026-12-01' })
+    expect(checkNoteDate('2026-09-05', TODAY)).toEqual({ ok: true, date: '2026-09-05' })
+    expect(checkNoteDate('2026-12-05', TODAY).ok).toBe(false)
+    expect(checkNoteDate('2026-09-04', TODAY).ok).toBe(false)
+    expect(checkNoteDate('2026-02-30', TODAY).ok).toBe(false)
   })
   it('creates a lead owned by Gagan, as the CRM does', () => {
     const r = parseUpdateRequest({ create: true, firm: 'New Cafe', updates: { Status: 'Yet to be connected' } }, user)

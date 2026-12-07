@@ -11,10 +11,10 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import {
   clientsOfLead,
-  isPilot,
   nameScore,
   newInOps,
   pilotsToSetUp,
+  readyForOps,
   suggestClients,
   suggestLeads,
   type OpsClient,
@@ -157,12 +157,12 @@ export function OpsReadyStrip() {
         <h2 id="ops-ready" className="text-[15px] font-semibold">
           Ready for Shadow Ops
         </h2>
-        <p className="text-[13px] text-muted-foreground">Pilot leads not in Shadow Ops yet, and Ops clients added by hand with no lead.</p>
+        <p className="text-[13px] text-muted-foreground">Pilot and Paid leads not in Shadow Ops yet, and Ops clients added by hand with no lead.</p>
       </div>
       <div className="mt-3 grid gap-4 lg:grid-cols-2">
         {pilots.length > 0 && (
           <div>
-            <h3 className="mb-1.5 text-xs font-medium text-muted-foreground">Pilot, not in Shadow Ops ({pilots.length})</h3>
+            <h3 className="mb-1.5 text-xs font-medium text-muted-foreground">Pilot or Paid, not in Shadow Ops ({pilots.length})</h3>
             <ul className="divide-y rounded-xl border">
               {pilots.map((l) => {
                 const match = suggestClients(l.brand, free, 1)[0]
@@ -171,7 +171,8 @@ export function OpsReadyStrip() {
                     <button type="button" onClick={() => openLead(l.row)} className="min-w-0 flex-1 text-left">
                       <span className="block truncate text-[13.5px] font-medium hover:underline">{l.brand}</span>
                       <span className="block truncate text-xs text-muted-foreground">
-                        {l.onboarded ? `Onboarded ${l.onboarded}` : 'Pilot'}
+                        {l.status}
+                        {l.onboarded ? ` · onboarded ${l.onboarded}` : ''}
                         {match ? ` · looks like ${match.name} in Ops` : ''}
                       </span>
                     </button>
@@ -252,7 +253,7 @@ export function LeadOpsSection({ lead }: { lead: Lead }) {
         <Building2 className="size-4 text-muted-foreground" aria-hidden />
         <span className="flex-1 text-[13px]">Not in Shadow Ops yet.</span>
         {canWrite && (
-          <Button size="sm" variant={isPilot(lead) ? 'default' : 'outline'} disabled={busy} onClick={() => openSetUp(lead.brand)}>
+          <Button size="sm" variant={readyForOps(lead) ? 'default' : 'outline'} disabled={busy} onClick={() => openSetUp(lead.brand)}>
             Set up in Ops
           </Button>
         )}

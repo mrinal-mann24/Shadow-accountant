@@ -229,13 +229,15 @@ export function applyUpdate(l: Lead, updates: LeadUpdates, etaIso: string | null
   if ('Person we met' in updates) next.contact = updates['Person we met']
   if ('Accounting software and POS' in updates) next.software = updates['Accounting software and POS']
   if (line) {
+    // `today` is the note's day: today, or an earlier day for a call or meeting noted later. Keep newest first.
     let entry = next.timeline.find((e) => e.date === today)
     if (!entry) {
       entry = { date: today, who: [who], channels: ['Shadow GTM'], items: [], next: [] } satisfies TimelineEntry
-      next.timeline.unshift(entry)
+      const at = next.timeline.findIndex((e) => !e.date || e.date < today)
+      next.timeline.splice(at === -1 ? next.timeline.length : at, 0, entry)
     }
     entry.items.unshift({ text: line, time: '', source: 'Shadow GTM' })
-    entry.next = [next.nextStep ?? ''].filter(Boolean)
+    if (entry === next.timeline[0]) entry.next = [next.nextStep ?? ''].filter(Boolean)
     // A note logging ONBOARDED counts at once, so the card can move to Pilot without a page refresh.
     if (!next.onboarded && saysOnboarded(line)) {
       const m = /^\d{4}-(\d{2})-(\d{2})$/.exec(today)

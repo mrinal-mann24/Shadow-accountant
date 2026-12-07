@@ -10,7 +10,8 @@ import type { Lead } from './types'
 export const LINKS_SETTING_KEY = 'gtm_ops_links'
 /** Ops clients created by hand on or after this date, with no lead, show under "New in Ops". */
 export const NEW_IN_OPS_SINCE = '2026-11-01'
-export const PILOT = 'Pilot'
+/** GTM statuses that belong in Shadow Ops: Pilot, and Paid (added 7 Dec 2026). */
+export const OPS_READY_STATUSES = ['Pilot', 'Paid'] as const
 export const OPS_DEAL_STAGE = 'Pilot'
 
 export type OpsLink = { lead: string; how: 'created' | 'linked'; by: string; at: string; loggedAt: string | null }
@@ -134,7 +135,8 @@ export function sameBrand(a: string, b: string): boolean {
   return !!norm(a) && norm(a) === norm(b)
 }
 
-export const isPilot = (l: Pick<Lead, 'status'>): boolean => norm(l.status) === norm(PILOT)
+/** A Pilot or Paid lead: it should have a client in Shadow Ops. */
+export const readyForOps = (l: Pick<Lead, 'status'>): boolean => OPS_READY_STATUSES.some((s) => norm(l.status) === norm(s))
 
 /** Ops client ids linked to this lead. */
 export function clientsOfLead(brand: string, s: LinkStore): string[] {
@@ -143,9 +145,9 @@ export function clientsOfLead(brand: string, s: LinkStore): string[] {
     .map(([id]) => id)
 }
 
-/** Pilot leads with no Ops client yet, in Sheet order. */
+/** Pilot and Paid leads with no Ops client yet, in Sheet order. */
 export function pilotsToSetUp(leads: readonly Lead[], s: LinkStore): Lead[] {
-  return leads.filter((l) => isPilot(l) && clientsOfLead(l.brand, s).length === 0)
+  return leads.filter((l) => readyForOps(l) && clientsOfLead(l.brand, s).length === 0)
 }
 
 /**
@@ -200,7 +202,7 @@ export function suggestLeads(clientName: string, leads: readonly Lead[], max = 3
   return leads
     .map((l) => ({ l, s: nameScore(clientName, l.brand) }))
     .filter((x) => x.s >= 0.5)
-    .sort((a, b) => b.s - a.s || Number(isPilot(b.l)) - Number(isPilot(a.l)))
+    .sort((a, b) => b.s - a.s || Number(readyForOps(b.l)) - Number(readyForOps(a.l)))
     .slice(0, max)
     .map((x) => x.l)
 }

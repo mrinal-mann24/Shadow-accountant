@@ -7,7 +7,8 @@ import type { CrmData, Lead, LeadUpdates } from '@/lib/gtm/types'
 
 export type Toast = { id: number; text: string; tone: 'ok' | 'error' }
 
-type SaveArgs = { lead: Lead; updates: LeadUpdates; etaIso?: string | null; note?: string; log?: string }
+/** noteDate: YYYY-MM-DD the note is about (a call or meeting on an earlier day); blank means today. */
+type SaveArgs = { lead: Lead; updates: LeadUpdates; etaIso?: string | null; note?: string; log?: string; noteDate?: string }
 type CreateArgs = { firm: string; updates: LeadUpdates; note?: string; leadSource?: string }
 
 type GtmState = {
@@ -126,7 +127,7 @@ export function GtmProvider({ initial, userName, children }: { initial: CrmData;
     })
 
   const save = useCallback(
-    async ({ lead: l, updates, etaIso, note = '', log = '' }: SaveArgs) => {
+    async ({ lead: l, updates, etaIso, note = '', log = '', noteDate = '' }: SaveArgs) => {
       if (!data.live) {
         toast('Editing is not available on this read-only copy.', 'error')
         return false
@@ -140,11 +141,19 @@ export function GtmProvider({ initial, userName, children }: { initial: CrmData;
         return false
       }
       const line = [log, note.trim()].filter(Boolean).join('. ')
-      replaceLead(l.row, applyUpdate(l, updates, etaIso, line, today, userName))
+      const day = noteDate && noteDate < today ? noteDate : today
+      replaceLead(l.row, applyUpdate(l, updates, etaIso, line, day, userName))
       inFlight.current.add(l.row)
       markSaving(l.row, true)
       try {
-        const r = await postJson<{ ok: boolean; row?: number }>('/api/gtm/update', { row: l.row, firm: l.brand, updates, note: note.trim(), log })
+        const r = await postJson<{ ok: boolean; row?: number }>('/api/gtm/update', {
+          row: l.row,
+          firm: l.brand,
+          updates,
+          note: note.trim(),
+          log,
+          ...(day !== today ? { noteDate: day } : {}),
+        })
         if (r.row && r.row !== l.row) {
           const from = l.row
           const to = r.row

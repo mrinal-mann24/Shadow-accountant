@@ -10,13 +10,16 @@ import { Label } from '@/components/ui/label'
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Textarea } from '@/components/ui/textarea'
-import { ONBOARDING_TARGET, PATH_DESC, STAGES } from '@/lib/gtm/constants'
-import { editDiff, expansionStars, formatEta, formFromLead, isOverdue, missingNext, type LeadForm } from '@/lib/gtm/logic'
+import { NOTE_DATE_MAX_DAYS_BACK, NOTE_KINDS, ONBOARDING_TARGET, PATH_DESC, STAGES, type NoteKind } from '@/lib/gtm/constants'
+import { editDiff, expansionStars, formatEta, formFromLead, isOverdue, missingNext, todayIst, type LeadForm } from '@/lib/gtm/logic'
 import type { DraftResult, Lead, LeadUpdates } from '@/lib/gtm/types'
 import { cn } from '@/lib/utils'
 import { LeadOpsSection } from './ops-link'
 import { useGtm } from './provider'
 import { fmtDate, Pill, Toasts, verdictTone } from './ui'
+
+/** YYYY-MM-DD `days` before a YYYY-MM-DD day. */
+const daysBefore = (ymd: string, days: number) => new Date(Date.parse(`${ymd}T00:00:00Z`) - days * 86_400_000).toISOString().slice(0, 10)
 
 const istTime = (iso: string) => {
   const d = new Date(iso)
@@ -281,6 +284,9 @@ function LeadFormDialog() {
   const l = shownRow == null ? undefined : lead(shownRow)
   const [form, setForm] = useState<LeadForm>(EMPTY_FORM)
   const [note, setNote] = useState('')
+  // The day the note is about (blank: today) and what it was, so a call or meeting can be noted the next day.
+  const [noteDate, setNoteDate] = useState('')
+  const [noteKind, setNoteKind] = useState<NoteKind>('Update')
   const [firm, setFirm] = useState('')
   const [source, setSource] = useState('')
   const [busy, setBusy] = useState(false)
@@ -290,6 +296,8 @@ function LeadFormDialog() {
     // eslint-disable-next-line react-hooks/set-state-in-effect -- reset the form each time the dialog opens
     setForm(l ? formFromLead(l) : EMPTY_FORM)
     setNote('')
+    setNoteDate('')
+    setNoteKind('Update')
     setFirm('')
     setSource('')
     // Only when the dialog opens for a lead, not on every data change while it is open.
@@ -308,8 +316,10 @@ function LeadFormDialog() {
     try {
       if (l) {
         const { updates, etaIso, log } = editDiff(l, form)
+        const text = note.trim()
         close()
-        await save({ lead: l, updates, etaIso, note, log })
+        // A dated note only when there is a note; field changes alone are logged today.
+        await save({ lead: l, updates, etaIso, note: text && noteKind !== 'Update' ? `${noteKind}: ${text}` : text, log, noteDate: text ? noteDate : '' })
       } else {
         const name = firm.trim()
         if (!name) return
@@ -334,7 +344,7 @@ function LeadFormDialog() {
             <DialogTitle>{l ? `Edit ${l.brand}` : 'Add lead'}</DialogTitle>
             <DialogDescription>
               {l
-                ? `Saves to Sheet row ${l.row}. The note goes at the top of Latest update with today's date and your name.`
+                ? `Saves to Sheet row ${l.row}. The note goes into Latest update with its date (today unless you pick another) and your name.`
                 : 'Adds a new row to the Sheet, or updates the row if the firm is already there. Owner defaults to Gagan.'}
             </DialogDescription>
           </DialogHeader>
@@ -381,8 +391,43 @@ function LeadFormDialog() {
               <Input id="gf-source" value={source} onChange={(e) => setSource(e.target.value)} placeholder="e.g. Gagan door-knock" maxLength={300} />
             </Field>
           )}
-          <Field label={l ? "Note for today's trail (optional)" : 'Note (optional)'} htmlFor="gf-note">
-            <Textarea id="gf-note" rows={3} value={note} onChange={(e) => setNote(e.target.value)} placeholder="What happened today?" maxLength={4000} />
+          {l && (
+            <div className="grid gap-4 sm:grid-cols-2">
+              <Field label="Note type" htmlFor="gf-kind">
+                <select
+                  id="gf-kind"
+                  value={noteKind}
+                  onChange={(e) => setNoteKind(e.target.value as NoteKind)}
+                  className="h-9 w-full rounded-md border bg-transparent px-3 text-sm shadow-xs outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50"
+                >
+                  {NOTE_KINDS.map((k) => (
+                    <option key={k} value={k}>
+                      {k}
+                    </option>
+                  ))}
+                </select>
+              </Field>
+              <Field label="Date of this note" htmlFor="gf-note-date">
+                <Input
+                  id="gf-note-date"
+                  type="date"
+                  value={noteDate || todayIst()}
+                  min={daysBefore(todayIst(), NOTE_DATE_MAX_DAYS_BACK)}
+                  max={todayIst()}
+                  onChange={(e) => setNoteDate(e.target.value)}
+                />
+              </Field>
+            </div>
+          )}
+          <Field label="Note (optional)" htmlFor="gf-note">
+            <Textarea
+              id="gf-note"
+              rows={3}
+              value={note}
+              onChange={(e) => setNote(e.target.value)}
+              placeholder={l ? 'What happened? For a call or meeting on an earlier day, pick its type and date above.' : 'What happened today?'}
+              maxLength={4000}
+            />
           </Field>
           <DialogFooter>
             <Button type="button" variant="outline" onClick={close}>

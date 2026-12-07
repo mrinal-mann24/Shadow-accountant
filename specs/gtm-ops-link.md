@@ -7,7 +7,10 @@ to Pilot or Paid, make it a client in Ops"; new WhatsApp-group clients are added
 Change, 7 Dec 2026 (Mrinal: "no hard rules, we can move in the Kanban freely, it is my choice"): any card can move to
 any column (the old "log ONBOARDED before Pilot" block is gone; the "Pilot, but ONBOARDED is not logged" note stays as
 a reminder only), and any lead can be set up in Ops from its drawer, with the lead's GTM status as `deal_stage`. The
-strip still lists Pilot leads.
+strip lists Pilot and Paid leads (Paid added 7 Dec) with no Ops client.
+
+Change, 7 Dec 2026: a lead note in the GTM edit form can carry a type (Update, Call, Meeting) and its own date (today
+by default, not in the future, at most 90 days back), so a call or meeting is noted under the day it happened.
 
 ## Goal
 

@@ -130,11 +130,11 @@ describe('stored value', () => {
 })
 
 describe('lists', () => {
-  it('pilotsToSetUp: Pilot leads with no client, in Sheet order', () => {
-    const leads = [lead('Alpha Diner'), lead('Beta Bakes', 'Demo conducted'), lead('Gamma Grill', ' pilot ')]
+  it('pilotsToSetUp: Pilot and Paid leads with no client, in Sheet order', () => {
+    const leads = [lead('Alpha Diner'), lead('Beta Bakes', 'Demo conducted'), lead('Gamma Grill', ' pilot '), lead('Delta Dosa', 'Paid'), lead('Eta Eats', 'Parked')]
     const s = applyLinkChange(EMPTY, { kind: 'link', clientId: 'c1', lead: 'Alpha Diner', how: 'linked' }, 'a', T1)
-    expect(pilotsToSetUp(leads, s).map((l) => l.brand)).toEqual(['Gamma Grill'])
-    expect(pilotsToSetUp(leads, EMPTY).map((l) => l.brand)).toEqual(['Alpha Diner', 'Gamma Grill'])
+    expect(pilotsToSetUp(leads, s).map((l) => l.brand)).toEqual(['Gamma Grill', 'Delta Dosa'])
+    expect(pilotsToSetUp(leads, EMPTY).map((l) => l.brand)).toEqual(['Alpha Diner', 'Gamma Grill', 'Delta Dosa'])
   })
 
   it('newInOps: hand-made since the date, active, not a sub-group, unlinked, not marked; newest first', () => {
