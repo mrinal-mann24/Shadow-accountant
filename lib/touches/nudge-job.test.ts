@@ -73,14 +73,14 @@ describe('nudgesMode', () => {
 
 describe('runNudgesJob', () => {
   it('does nothing while touches_enabled has no nudgesFrom', async () => {
-    const f = fakes({ items: [item('f1', isoIst('2026-12-03', '10:00'))], nudgesFrom: null })
+    const f = fakes({ items: [item('f1', isoIst('2026-12-02', '10:00'))], nudgesFrom: null })
     const r = await runNudgesJob({ write: true, now: NOW, mode: 'shadow' }, { touches: f.touches, store: f.store })
     expect(r.details).toMatchObject({ notes: ['touches_enabled has no nudgesFrom: nudges are off'] })
     expect(f.state.saves).toBe(0)
   })
 
   it('a dry run plans in the items own wording and writes nothing', async () => {
-    const f = fakes({ items: [item('f1', isoIst('2026-12-03', '10:00'))] })
+    const f = fakes({ items: [item('f1', isoIst('2026-12-02', '10:00'))] })
     const shadow = recorder()
     const r = await runNudgesJob({ write: false, now: NOW, mode: 'shadow' }, { touches: f.touches, store: f.store, senders: { shadow }, phraser })
     expect(r.dryRun).toBe(true)
@@ -90,7 +90,7 @@ describe('runNudgesJob', () => {
   })
 
   it('shadow: claims, posts the Teams note, records, and never sends twice', async () => {
-    const f = fakes({ items: [item('f1', isoIst('2026-12-03', '10:00'))] })
+    const f = fakes({ items: [item('f1', isoIst('2026-12-02', '10:00'))] })
     const shadow = recorder()
     const deps = { touches: f.touches, store: f.store, senders: { shadow }, phraser }
     const r = await runNudgesJob({ write: true, now: NOW, mode: 'shadow' }, deps)
@@ -109,7 +109,7 @@ describe('runNudgesJob', () => {
   })
 
   it('a client message since the plan stops the nudge', async () => {
-    const f = fakes({ items: [item('f1', isoIst('2026-12-03', '10:00'))] })
+    const f = fakes({ items: [item('f1', isoIst('2026-12-02', '10:00'))] })
     const shadow = recorder()
     const slowPhraser: NudgesJobDeps['phraser'] = async (items) => {
       f.state.messages.push(msg('m1', isoIst('2026-12-03', '11:29'), 'client'))
@@ -163,13 +163,13 @@ describe('runNudgesJob', () => {
   })
 
   it('sends nothing when the ledger cannot be read whole or messages were cut off', async () => {
-    const bad = fakes({ items: [item('f1', isoIst('2026-12-03', '10:00'))], ledger: 'not json' })
+    const bad = fakes({ items: [item('f1', isoIst('2026-12-02', '10:00'))], ledger: 'not json' })
     const shadow = recorder()
     const r = await runNudgesJob({ write: true, now: NOW, mode: 'shadow' }, { touches: bad.touches, store: bad.store, senders: { shadow }, phraser })
     expect(r.fatal).toBe(true)
     expect(shadow.calls).toHaveLength(0)
 
-    const cut = fakes({ items: [item('f1', isoIst('2026-12-03', '10:00'))], truncate: true })
+    const cut = fakes({ items: [item('f1', isoIst('2026-12-02', '10:00'))], truncate: true })
     const r2 = await runNudgesJob({ write: true, now: NOW, mode: 'shadow' }, { touches: cut.touches, store: cut.store, senders: { shadow }, phraser })
     expect(r2.details).toMatchObject({ planned: 0 })
     expect(shadow.calls).toHaveLength(0)

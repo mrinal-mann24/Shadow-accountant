@@ -1,14 +1,17 @@
 // Client nudges: which open document asks get a polite WhatsApp reminder in the client's main group now. Pure and
 // client-safe (no server imports), so it is unit tested. Wording: nudge-text.ts. Job: nudge-job.ts.
 // Plan: specs/pilot-changes-2026-12-03.md part 4. Agreed in chat on 3 Dec 2026: documents only, a nudge when the
-// client has not replied 1 office hour after our ask, at most 2 nudges per item, then the intern and senior are alerted.
+// client has not replied 24 hours after our ask (was 1 office hour until 7 Dec), at most 2 nudges per item, then the
+// intern and senior are alerted.
 
-import { isOfficeHours, OFFICE_CLOSE_MIN, OFFICE_OPEN_MIN } from './templates'
+import { isOfficeHours } from './templates'
 import type { TouchMessage, TouchMode } from './types'
 
-/** A nudge is due this many office minutes after the ask, the last nudge or the team's own chase of the item. */
-export const NUDGE_WAIT_OFFICE_MIN = 60
-/** Nudges per item. After the last one has waited NUDGE_WAIT_OFFICE_MIN with no reply, the item is escalated. */
+/** A nudge is due this long after the ask, the last nudge or the team's own chase of the item. */
+// 7 Dec 2026 (decided in chat): 24 hours, not 1 office hour. Ayurpet got a reminder an hour after our own message had
+// asked for the same purchase invoices. If we asked (or chased, or nudged) within the last 24 hours, no reminder.
+export const NUDGE_GAP_MS = 24 * 60 * 60_000
+/** Nudges per item. After the last one has waited NUDGE_GAP_MS with no reply, the item is escalated. */
 export const MAX_NUDGES_PER_ITEM = 2
 /** Items named in one nudge message (oldest first); the rest wait for another day. */
 export const MAX_ITEMS_PER_NUDGE = 3
@@ -84,8 +87,6 @@ export function emptyNudgeLedger(): NudgeLedger {
 // ---------------------------------------------------------------- dates (IST office hours, Monday to Friday)
 
 const IST_OFFSET_MS = 330 * 60_000
-const DAY_MS = 86_400_000
-const MIN_MS = 60_000
 
 function time(iso: string): number {
   return typeof iso === 'string' ? Date.parse(iso) : NaN
@@ -94,33 +95,6 @@ function time(iso: string): number {
 /** YYYY-MM-DD of an instant in IST. */
 export function istDay(ms: number): string {
   return new Date(ms + IST_OFFSET_MS).toISOString().slice(0, 10)
-}
-
-/**
- * The instant `minutes` office minutes after `fromMs`, counting only Monday to Friday, 09:30 to 18:30 IST (the
- * touches office hours; no holiday list yet). An ask at 18:00 with a 60 minute wait is due at 10:00 the next working
- * day; an ask on Saturday is due at 10:30 on Monday.
- */
-export function addOfficeMinutes(fromMs: number, minutes: number): number {
-  let ist = fromMs + IST_OFFSET_MS
-  let left = minutes
-  for (let guard = 0; guard < 400; guard++) {
-    const dayStart = Math.floor(ist / DAY_MS) * DAY_MS
-    const weekday = new Date(dayStart).getUTCDay()
-    const open = dayStart + OFFICE_OPEN_MIN * MIN_MS
-    const close = dayStart + OFFICE_CLOSE_MIN * MIN_MS
-    if (weekday === 0 || weekday === 6 || ist >= close) {
-      ist = dayStart + DAY_MS + OFFICE_OPEN_MIN * MIN_MS
-      continue
-    }
-    if (ist < open) ist = open
-    if (left <= 0) return ist - IST_OFFSET_MS
-    const room = (close - ist) / MIN_MS
-    if (left <= room) return ist + left * MIN_MS - IST_OFFSET_MS
-    left -= room
-    ist = close
-  }
-  return Infinity
 }
 
 // ---------------------------------------------------------------- items
@@ -193,7 +167,7 @@ function attempts(ledger: NudgeLedger, followUpId: string): SentNudge[] {
  *     the agreed date;
  *   - any client message in the group after the reference time means the client responded: no nudge, no escalation
  *     (the team reads the reply; the follow-ups job closes the item when it delivers the document);
- *   - due once NUDGE_WAIT_OFFICE_MIN office minutes have passed since the reference time;
+ *   - due once NUDGE_GAP_MS (24 hours) has passed since the reference time;
  *   - after MAX_NUDGES_PER_ITEM nudges, escalate once (a Teams alert, any hour) instead.
  * Per group: only in office hours, at most one nudge per IST day, naming at most MAX_ITEMS_PER_NUDGE items.
  * Skip reasons never include item or message text.
@@ -258,7 +232,7 @@ export function planNudges(i: NudgePlanInput): NudgePlan {
         const fromMs = Math.max(lastNudgeMs, hold)
         if (i.ledger.items[it.followUpId]?.escalation) skipped.push({ followUpId: it.followUpId, reason: 'already escalated' })
         else if (repliedAfter(fromMs)) skipped.push({ followUpId: it.followUpId, reason: 'client replied' })
-        else if (addOfficeMinutes(fromMs, NUDGE_WAIT_OFFICE_MIN) <= nowMs) escalate.push({ followUpId: it.followUpId, clientId, item: it.item })
+        else if (fromMs + NUDGE_GAP_MS <= nowMs) escalate.push({ followUpId: it.followUpId, clientId, item: it.item })
         else skipped.push({ followUpId: it.followUpId, reason: 'max nudges, waiting to escalate' })
         continue
       }
@@ -275,7 +249,7 @@ export function planNudges(i: NudgePlanInput): NudgePlan {
         skipped.push({ followUpId: it.followUpId, reason: 'client replied' })
         continue
       }
-      if (addOfficeMinutes(refMs, NUDGE_WAIT_OFFICE_MIN) > nowMs) {
+      if (refMs + NUDGE_GAP_MS > nowMs) {
         const reason = refMs === hold ? 'agreed date passed, waiting' : refMs === lastChaseMs ? 'team chased it' : 'not due yet'
         skipped.push({ followUpId: it.followUpId, reason })
         continue

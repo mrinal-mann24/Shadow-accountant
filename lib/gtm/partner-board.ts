@@ -3,7 +3,7 @@
 // Leads by stage: the meeting's three stages for referred leads, plus Dropped so the totals add up.
 //   Shared = they gave us a contact (Yet to be connected, Introduction, Follow up)
 //   Connected = intent verified or further (Intent verified, Evaluating, Demo scheduled / completed / conducted)
-//   Committed = Pilot (the Sheet has no Paying stage yet)
+//   Committed = Pilot or Paid
 //   Dropped = Parked, Discard
 // What is owed comes from Sheet1 "Counts for fee" ("Owed..."), which Raghav confirms per lead, not from the current
 // stage: a lead can be owed and later parked. Same fee rule and default rate as partnerSummary in logic.ts, but a lead
@@ -17,7 +17,7 @@ export type LeadColumn = (typeof LEAD_COLUMNS)[number]
 export const LEAD_COLUMN_DESC: Record<LeadColumn, string> = {
   Shared: 'Yet to connect, Introduction, Follow up',
   Connected: 'Intent verified to Demo',
-  Committed: 'Pilot',
+  Committed: 'Pilot, Paid',
   Dropped: 'Parked, Discard',
 }
 
@@ -37,6 +37,7 @@ const STATUS_COLUMN: Record<string, LeadColumn> = {
   'demo completed': 'Connected',
   'demo conducted': 'Connected',
   pilot: 'Committed',
+  paid: 'Committed',
   parked: 'Dropped',
   discard: 'Dropped',
 }

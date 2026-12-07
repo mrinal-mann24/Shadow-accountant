@@ -11,7 +11,7 @@ import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Textarea } from '@/components/ui/textarea'
 import { ONBOARDING_TARGET, PATH_DESC, STAGES } from '@/lib/gtm/constants'
-import { editDiff, expansionStars, formatEta, formFromLead, isOverdue, missingNext, statusChangeError, type LeadForm } from '@/lib/gtm/logic'
+import { editDiff, expansionStars, formatEta, formFromLead, isOverdue, missingNext, type LeadForm } from '@/lib/gtm/logic'
 import type { DraftResult, Lead, LeadUpdates } from '@/lib/gtm/types'
 import { cn } from '@/lib/utils'
 import { LeadOpsSection } from './ops-link'
@@ -273,7 +273,7 @@ function statusOptions(current?: string): string[] {
 
 /** Edit a lead (editRow) or add one (addOpen). Same six fields as Raghav's form. */
 function LeadFormDialog() {
-  const { editRow, openEdit, addOpen, setAddOpen, lead, save, createLead, toast } = useGtm()
+  const { editRow, openEdit, addOpen, setAddOpen, lead, save, createLead } = useGtm()
   const open = (editRow != null && !!lead(editRow)) || addOpen
   // Keep showing the same lead (or the add form) while the dialog fades out after closing.
   const [shownRow, setShownRow] = useState<number | null>(null)
@@ -308,11 +308,6 @@ function LeadFormDialog() {
     try {
       if (l) {
         const { updates, etaIso, log } = editDiff(l, form)
-        const refused = updates.Status ? statusChangeError(l, updates.Status) : null
-        if (refused) {
-          toast(refused, 'error')
-          return
-        }
         close()
         await save({ lead: l, updates, etaIso, note, log })
       } else {

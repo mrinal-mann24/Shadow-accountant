@@ -189,22 +189,25 @@ export function editDiff(l: Lead, form: LeadForm): { updates: LeadUpdates; etaIs
   return { updates, etaIso, log: logs.join('; ') }
 }
 
-export const PILOT_NEEDS_ONBOARDED = 'Pilot means data access is given. Log ONBOARDED on the lead first, then move it to Pilot.'
-
-/** Why a lead may not take this Status, or null. Used by the drag, the edit form and the update route. */
-export function statusChangeError(l: Pick<Lead, 'status' | 'onboarded'>, status: string): string | null {
-  return status === 'Pilot' && l.status !== 'Pilot' && !l.onboarded ? PILOT_NEEDS_ONBOARDED : null
-}
-
-/** A drag to another column: the new Status, or why it is refused. null means nothing to do. */
-export function dropStatus(l: Lead, column: string, mode: BoardMode): { status: string } | { error: string } | null {
+/**
+ * A drag to another column: the new Status, or null when there is nothing to do. Any card may move to any column
+ * (Mrinal, 7 Dec 2026: no blocking rules on the Kanban; "Pilot, but ONBOARDED is not logged" stays as a reminder only).
+ */
+export function dropStatus(l: Lead, column: string, mode: BoardMode): { status: string } | null {
   if (columnOf(l, mode) === column) return null
   const status = COLUMN_TO_STATUS[column]
   if (!status) return null
-  const error = statusChangeError(l, status)
-  if (error) return { error }
   if (status === l.status) return null
   return { status }
+}
+
+const ONBOARDED = /\bonboarded\b/i
+const NOT_ONBOARDED = /\bnot\s+(?:yet\s+)?(?:been\s+)?onboarded\b|\bto be onboarded\b|\bun-?onboarded\b|\brevers/i
+const MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
+
+/** A note that logs ONBOARDED (data access given): has "onboarded", and not "not onboarded", "to be onboarded" etc. */
+export function saysOnboarded(text: string): boolean {
+  return ONBOARDED.test(text) && !NOT_ONBOARDED.test(text)
 }
 
 /** The lead as it will look once the save lands (shown straight away, rolled back if the save fails). */
@@ -233,6 +236,11 @@ export function applyUpdate(l: Lead, updates: LeadUpdates, etaIso: string | null
     }
     entry.items.unshift({ text: line, time: '', source: 'Shadow GTM' })
     entry.next = [next.nextStep ?? ''].filter(Boolean)
+    // A note logging ONBOARDED counts at once, so the card can move to Pilot without a page refresh.
+    if (!next.onboarded && saysOnboarded(line)) {
+      const m = /^\d{4}-(\d{2})-(\d{2})$/.exec(today)
+      next.onboarded = m ? `${Number(m[2])} ${MON[Number(m[1]) - 1]}` : 'Yes'
+    }
   }
   return next
 }

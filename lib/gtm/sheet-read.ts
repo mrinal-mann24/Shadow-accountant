@@ -3,7 +3,7 @@
 // Pure and browser-safe: no I/O and no clock (the caller passes `now`).
 // Columns are found by header name (trimmed, case-insensitive), never by letter, so moving a column is safe.
 import { STATUS_TO_BUCKET } from './constants'
-import { todayIst } from './logic'
+import { saysOnboarded, todayIst } from './logic'
 import type { CrmData, Lead, NonRestaurantFirm, Partner, ReferralRow, Sentiment, SocialPost, TimelineEntry, TimelineItem, WaMetrics, WaSentiment } from './types'
 import { brandKey, fmtShort, parseNoteDate, stageHit } from './weekly'
 
@@ -212,12 +212,9 @@ function newestDate(history: readonly string[], today: string): string | null {
   return best
 }
 
-const ONBOARDED = /\bonboarded\b/i
-const NOT_ONBOARDED = /\bnot\s+(?:yet\s+)?(?:been\s+)?onboarded\b|\bto be onboarded\b|\bun-?onboarded\b|\brevers/i
-
 /** onboarded ("2 Dec", or "Yes" when undated) and pilotGap, from the newest notes. */
 function onboardedOf(history: readonly string[], status: string, today: string): { onboarded?: string; pilotGap?: string } {
-  const notes = history.filter((s) => ONBOARDED.test(s) && !NOT_ONBOARDED.test(s))
+  const notes = history.filter(saysOnboarded)
   if (notes.length) {
     const dated = notes.map((s) => noteDate(s, today).date).find((d): d is string => !!d)
     return { onboarded: dated ? fmtShort(dated) : 'Yes' }
@@ -240,7 +237,7 @@ export function outletsOf(profile: string | undefined): number | undefined {
 /* ---------- score (SCORE_RUBRIC, plain keyword rules on the newest one or two notes) ---------- */
 
 const BUCKET_POINTS: Record<string, number> = { TOFU: 10, MOFU: 25, BOFU: 45, 'Follow up': 10, Parked: 0 }
-const DEMO_STATUSES = new Set(['Demo conducted', 'Demo completed', 'Pilot'])
+const DEMO_STATUSES = new Set(['Demo conducted', 'Demo completed', 'Pilot', 'Paid'])
 const SHARE_VERB = /\b(?:shared|shares|share|sent|sending)\b/i
 const SHARE_THING = /\b(?:data|reports?|statements?|logins?|access|files?)\b/i
 const DECISION_MAKER = /\bdecision[- ]?makers?\b|\bowners?\b|\b(?:co-?)?founders?\b|\bcfo\b|\bdirectors?\b/i

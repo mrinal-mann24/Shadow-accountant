@@ -15,7 +15,7 @@ export function PartnerTotals({ totals }: { totals: ChannelTotals }) {
     <div className="mb-4 grid grid-cols-2 gap-3 md:grid-cols-4">
       <Kpi label="Shared" value={totals.counts.Shared} hint="Contact given" />
       <Kpi label="Connected" value={totals.counts.Connected} hint="Intent verified to demo" />
-      <Kpi label="Committed" value={totals.counts.Committed} tone="success" hint="Pilot" />
+      <Kpi label="Committed" value={totals.counts.Committed} tone="success" hint="Pilot, Paid" />
       <Kpi label="Owed" value={rupees(totals.owed)} hint={totals.paid === undefined ? 'Paid: not tracked' : `Paid ${rupees(totals.paid)}`} />
     </div>
   )

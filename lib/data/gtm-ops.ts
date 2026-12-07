@@ -168,7 +168,8 @@ export async function changeOpsLink(user: AppUser, change: LinkChange, now: Date
   throw new LinkInputError('Someone else changed the links just now. Please try again.')
 }
 
-export type NewOpsClient = { name: string; vaId: string; city: string | null; lead: string }
+/** dealStage: the lead's GTM status (any stage may be set up in Ops; Pilot when blank). */
+export type NewOpsClient = { name: string; vaId: string; city: string | null; lead: string; dealStage?: string }
 export type CreatedOpsClient = { clientId: string; clientName: string; vaName: string; linked: boolean }
 
 /**
@@ -203,7 +204,7 @@ export async function createOpsClient(user: AppUser, input: NewOpsClient, now: D
     va_id: va.data.va_id,
     city,
     status: 'Active',
-    deal_stage: OPS_DEAL_STAGE,
+    deal_stage: input.dealStage?.trim().slice(0, 60) || OPS_DEAL_STAGE,
     onboarding_date: todayIst(now.getTime()),
   })
   if (error) throw new Error(`gtm ops create client: ${error.message}`)

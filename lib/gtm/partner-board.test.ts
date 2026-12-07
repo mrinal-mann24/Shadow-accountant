@@ -27,6 +27,7 @@ describe('leadColumn', () => {
       Evaluating: 'Connected',
       'Demo conducted': 'Connected',
       Pilot: 'Committed',
+      Paid: 'Committed',
       Parked: 'Dropped',
       Discard: 'Dropped',
     })

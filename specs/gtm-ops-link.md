@@ -4,6 +4,11 @@ Status: approved and built 7 Dec 2026 (not yet committed; no real create done ye
 code. Revised the same day: a Pilot lead now becomes an Ops client from GTM (Mrinal, 7 Dec: "whenever the client moves
 to Pilot or Paid, make it a client in Ops"; new WhatsApp-group clients are added to Ops by hand today, not by the va-bot).
 
+Change, 7 Dec 2026 (Mrinal: "no hard rules, we can move in the Kanban freely, it is my choice"): any card can move to
+any column (the old "log ONBOARDED before Pilot" block is gone; the "Pilot, but ONBOARDED is not logged" note stays as
+a reminder only), and any lead can be set up in Ops from its drawer, with the lead's GTM status as `deal_stage`. The
+strip still lists Pilot leads.
+
 ## Goal
 
 When a GTM lead reaches Pilot, Admin sets it up in Shadow Ops with one click from Shadow GTM: either link the Ops client

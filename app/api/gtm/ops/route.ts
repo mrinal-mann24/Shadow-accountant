@@ -11,7 +11,7 @@ import {
 import { a1, writeCells } from '@/lib/gtm/google'
 import { gtmApiUser, gtmErrorResponse, readJson } from '@/lib/gtm/guard'
 import { todayIst } from '@/lib/gtm/logic'
-import { clientsOfLead, isPilot, LinkInputError, sheetLine } from '@/lib/gtm/ops-link'
+import { clientsOfLead, LinkInputError, OPS_DEAL_STAGE, sheetLine } from '@/lib/gtm/ops-link'
 import { crmFromSheet, TAB_NAMES } from '@/lib/gtm/sheet-read'
 import { findLeadRow, headerIndex, planLeadEdit } from '@/lib/gtm/sheet-write'
 import { getLeadGrid } from '@/lib/gtm/source'
@@ -113,12 +113,11 @@ export async function POST(req: Request): Promise<Response> {
       case 'create': {
         const lead = leadNow(await getLeadGrid(), b.lead)
         if (!lead) return Response.json({ error: 'That lead is not in the Sheet, or is on two rows. Refresh and try again.' }, { status: 409 })
-        if (!isPilot(lead)) return Response.json({ error: `${lead.brand} is not at Pilot in the Sheet. Only Pilot leads are set up in Ops.` }, { status: 400 })
         // A stale page or a second Admin: the lead already has its Ops client.
         if (clientsOfLead(lead.brand, await getOpsLinks(user)).length) {
           return Response.json({ error: `${lead.brand} is already set up in Shadow Ops. Refresh the page.` }, { status: 409 })
         }
-        const created = await createOpsClient(user, { name: b.name, vaId: b.vaId, city: b.city ?? null, lead: lead.brand })
+        const created = await createOpsClient(user, { name: b.name, vaId: b.vaId, city: b.city ?? null, lead: lead.brand, dealStage: lead.status || OPS_DEAL_STAGE })
         const sheet: SheetResult = created.linked ? await noteInSheet(user, created.clientId) : { sheet: 'skipped' }
         return Response.json({ ok: true, ...created, ...sheet })
       }

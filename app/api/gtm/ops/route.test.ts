@@ -94,13 +94,15 @@ describe('/api/gtm/ops', () => {
     expect(stored().links[body.clientId].loggedAt).not.toBeNull()
   })
 
-  it('create refuses a lead that is not at Pilot, a lead not in the Sheet, and a name Ops has', async () => {
-    expect((await post({ action: 'create', lead: 'Beta Bakes', name: 'Beta Bakes', vaId: 'va1' })).status).toBe(400)
+  it('create works for a lead at any stage, with that stage; refuses a lead not in the Sheet and a name Ops has', async () => {
+    const any = await (await post({ action: 'create', lead: 'Beta Bakes', name: 'Beta Bakes', vaId: 'va1' })).json()
+    expect(any).toMatchObject({ ok: true, clientName: 'Beta Bakes' })
+    expect(tables.clients.find((c) => c.client_id === any.clientId)?.deal_stage).toBe('Demo conducted')
     expect((await post({ action: 'create', lead: 'Nobody', name: 'Nobody', vaId: 'va1' })).status).toBe(409)
     const dup = await post({ action: 'create', lead: 'Alpha Diner', name: 'Alpha Diner', vaId: 'va1' })
     expect(dup.status).toBe(400)
     expect((await dup.json()).error).toMatch(/link it instead/)
-    expect(tables.clients).toHaveLength(1)
+    expect(tables.clients).toHaveLength(2)
   })
 
   it('an Engineer viewing as someone cannot change anything', async () => {

@@ -18,8 +18,8 @@ import { supabaseTouchesStore, type TouchClient, type TouchesStore } from './sto
 import { MAX_SENDS_PER_RUN, type TouchMessage, type TouchMode } from './types'
 
 // The nudges job (cron every 5 minutes): a polite WhatsApp reminder in the client's main group when the client has
-// not responded 1 office hour after our team asked for a document (follow_ups kind 'document', still open). At most 2
-// per item, then a Teams alert to the client's interns and senior. Same groups as touches (settings touches_enabled),
+// not responded 24 hours after our team asked for (or chased) a document (follow_ups kind 'document', still open). At
+// most 2 per item, 24 hours apart, then a Teams alert to the client's interns and senior. Same groups as touches (settings touches_enabled),
 // from touches_enabled.nudgesFrom (missing: nudges are off). Sends only in write mode with NUDGES_MODE shadow or live.
 // Claims in settings 'nudges_sent' (compare-and-swap) BEFORE sending; a claimed nudge is never sent again.
 // details never hold phone numbers or client message text. Plan: specs/pilot-changes-2026-12-03.md part 4.

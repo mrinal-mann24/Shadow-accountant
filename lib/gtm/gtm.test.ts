@@ -14,7 +14,6 @@ import {
   ownerOptions,
   partnerSummary,
   stageColumns,
-  statusChangeError,
   todayIst,
 } from './logic'
 import { parseChatRequest, parseDraftRequest, parseUpdateRequest, VALIDATED_FIELDS, ALL_EDITABLE_FIELDS } from './requests'
@@ -120,23 +119,24 @@ describe('edits', () => {
   it('no change, no updates', () => {
     expect(editDiff(l, formFromLead(l)).updates).toEqual({})
   })
+  it('applyUpdate counts a note that logs ONBOARDED at once, but not "onboarding meeting" or "not onboarded"', () => {
+    const base = { ...l, onboarded: undefined }
+    expect(applyUpdate(base, {}, undefined, 'Onboarded, data access given', '2026-12-07', 'Asha').onboarded).toBe('7 Dec')
+    expect(applyUpdate(base, {}, undefined, 'Onboarding meeting done', '2026-12-07', 'Asha').onboarded).toBeUndefined()
+    expect(applyUpdate(base, {}, undefined, 'Not yet onboarded', '2026-12-07', 'Asha').onboarded).toBeUndefined()
+  })
+
   it('applyUpdate moves the bucket and adds a dated trail entry without touching the original', () => {
     const n = applyUpdate(l, { Status: 'Pilot' }, undefined, 'Moved', TODAY, 'Asha')
     expect(n).toMatchObject({ status: 'Pilot', stage: 'Pilot', bucket: 'BOFU', bucketConf: 1 })
     expect(n.timeline[0]).toMatchObject({ date: TODAY, who: ['Asha'], items: [{ text: 'Moved', source: 'Shadow GTM' }] })
     expect(l.timeline).toEqual([])
   })
-  it('refuses Pilot until onboarded', () => {
-    expect(dropStatus(l, 'Pilot', 'stage')).toHaveProperty('error')
+  it('lets any card move to any column, Pilot included', () => {
+    expect(dropStatus(l, 'Pilot', 'stage')).toEqual({ status: 'Pilot' })
     expect(dropStatus({ ...l, onboarded: '2 Dec' }, 'Pilot', 'stage')).toEqual({ status: 'Pilot' })
     expect(dropStatus(l, 'Introduction', 'stage')).toBeNull()
     expect(dropStatus(l, 'MOFU', 'bucket')).toEqual({ status: 'Demo scheduled' })
-  })
-  it('applies the same Pilot rule to edits', () => {
-    expect(statusChangeError({ status: 'MOFU', onboarded: '' }, 'Pilot')).toMatch(/ONBOARDED/)
-    expect(statusChangeError({ status: 'MOFU', onboarded: '2 Dec' }, 'Pilot')).toBeNull()
-    expect(statusChangeError({ status: 'Pilot', onboarded: '' }, 'Pilot')).toBeNull()
-    expect(statusChangeError({ status: 'MOFU', onboarded: '' }, 'Introduction')).toBeNull()
   })
 })
 

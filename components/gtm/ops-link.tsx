@@ -247,13 +247,12 @@ export function LeadOpsSection({ lead }: { lead: Lead }) {
   }
   const ids = clientsOfLead(lead.brand, data.store)
   if (!ids.length) {
-    if (!isPilot(lead)) return null
     return (
       <div className="mt-3 flex flex-wrap items-center gap-2 rounded-xl border border-dashed p-3">
         <Building2 className="size-4 text-muted-foreground" aria-hidden />
         <span className="flex-1 text-[13px]">Not in Shadow Ops yet.</span>
         {canWrite && (
-          <Button size="sm" disabled={busy} onClick={() => openSetUp(lead.brand)}>
+          <Button size="sm" variant={isPilot(lead) ? 'default' : 'outline'} disabled={busy} onClick={() => openSetUp(lead.brand)}>
             Set up in Ops
           </Button>
         )}
@@ -445,7 +444,7 @@ function SetUpDialog() {
             </div>
           </div>
           <p className="text-xs text-muted-foreground">
-            Shadow adds it as Active, stage Pilot, starting today, and notes it in the lead&apos;s Latest update. Add the WhatsApp group later on
+            Shadow adds it as Active, with the lead&apos;s GTM status as its stage, starting today, and notes it in the lead&apos;s Latest update. Add the WhatsApp group later on
             the client page.
           </p>
           {err && (

@@ -8,6 +8,7 @@ export const STAGES = [
   'Evaluating',
   'Demo conducted',
   'Pilot',
+  'Paid',
   'Parked',
   'Discard',
 ] as const
@@ -21,6 +22,7 @@ export const STAGE_DESC: Record<string, string> = {
   'Demo conducted': 'Raghav connected the customer with his VA team (joint call or meeting). Called Demo completed before 26 Nov',
   'Demo completed': 'old name for Demo conducted (merged 26 Nov)',
   Pilot: "pilot started (data access given); default a month, 60-day free only by Raghav's case-by-case approval",
+  Paid: 'pilot done and they have paid; a paying client',
   'Follow up': "met; they'd like to connect back but haven't shared full info (30-day check-in)",
   Parked: 'paused, may revisit (only if they said do not contact or not interested for now)',
   Discard: 'dead lead we will never pursue (wrong fit, closed, or a hard no)',
@@ -52,6 +54,7 @@ export const STATUS_TO_BUCKET: Record<string, string> = {
   'Demo completed': 'MOFU',
   'Demo conducted': 'MOFU',
   Pilot: 'BOFU',
+  Paid: 'BOFU',
   'Follow up': 'Follow up',
   Parked: 'Parked',
   Discard: 'Parked',
@@ -68,7 +71,7 @@ export const DEFAULT_REFERRAL_RATE = 10000
 export const APPENDIX = {
   intro:
     'Leads move left to right through these stages. Read a row as: what the stage means, how a lead gets there, what moves it on, and a simple example.',
-  note: 'Nurture is not a separate stage. It was renamed Follow up on 20 Oct, so anything that was Nurture now sits in Follow up. There is no Paying stage yet.',
+  note: 'Nurture is not a separate stage. It was renamed Follow up on 20 Oct, so anything that was Nurture now sits in Follow up. Paid (added 7 Dec) comes after Pilot.',
   legacy:
     'Demo scheduled is no longer a stage. Leads already marked Demo scheduled keep it for now and show in their own column until they move on.',
   rows: [
@@ -79,6 +82,7 @@ export const APPENDIX = {
     ['Evaluating', 'They have shown good intent and are seriously looking at our offer.', 'After the problem is clear, they ask questions, ask for a proposal or share some data.', 'Raghav connects them with his VA team for a joint call or meeting, which moves them to Demo conducted.', 'A restaurant group asks for our proposal and says they will review it with their partner.'],
     ['Demo conducted', 'Raghav has connected the customer with his VA team in a joint call or meeting.', 'The joint call or meeting with our team takes place.', 'They give us access to their data and the pilot starts, which moves them to Pilot.', 'After the joint call, the owner says he will share his POS and bank logins next week.'],
     ['Pilot', 'A one month pilot is running and they have given us access to their data.', 'They share data access and we start doing the work.', 'They agree to pay after the pilot. A 60 day free pilot is only allowed as an exception approved by Raghav.', 'A sweet shop chain shares its sales reports and we start the monthly reconciliation.'],
+    ['Paid', 'The pilot is done and they have paid us. They are a paying client.', 'They pay after the pilot.', 'Nothing. They stay here while they pay.', 'The sweet shop chain pays for its first month after the pilot.'],
     ['Parked', 'The lead is paused and we may come back to it later.', 'Only when they say do not contact or not interested for now. Silence never parks a lead; quiet leads stay in Follow up.', 'They come back to us on their own, or the reason no longer applies.', 'An owner says they just signed with another firm and do not want calls this year.'],
     ['Discard', 'A dead lead we will never pursue: a wrong fit, a closed business, or a hard no.', 'We learn it is the wrong fit, the business has shut, or they give a firm no.', 'Nothing. It stays here.', 'A restaurant tells us it has closed all its outlets.'],
   ],

@@ -110,7 +110,7 @@ export function FiltersBar() {
 }
 
 export function BoardView() {
-  const { mode, data, save, toast, canWrite, lead } = useGtm()
+  const { mode, data, save, canWrite, lead } = useGtm()
   const leads = useFilteredLeads()
   const columns = useMemo(() => boardColumns(mode, data.leads), [mode, data.leads])
   const [over, setOver] = useState<string | null>(null)
@@ -121,10 +121,6 @@ export function BoardView() {
     if (!l) return
     const r = dropStatus(l, col, mode)
     if (!r) return
-    if ('error' in r) {
-      toast(r.error, 'error')
-      return
-    }
     void save({ lead: l, updates: { Status: r.status }, log: `Moved ${l.status} → ${r.status} (Shadow GTM)` })
   }
 
