@@ -11,6 +11,7 @@ import { loadRoutes } from '@/lib/teams/routing'
 import { defaultConnector } from '@/lib/teams/connector'
 import { siteUrl as defaultSiteUrl } from '@/lib/teams/env'
 import { supabaseTeamsStore } from '@/lib/teams/store'
+import { isReceiptAck, mentionsItem } from '@/lib/touches/nudge-plan'
 import { isAutoTouchText } from '@/lib/touches/templates'
 import type { DeliveryTarget, NotificationKind, ResolveUser, TeamsConnector, TeamsStore } from '@/lib/teams/types'
 import { defaultDocumentDue, isBusinessDay, istDate, resolveDue } from './dates'
@@ -531,6 +532,15 @@ async function scanMessage(ctx: ScanCtx, m: NewMessage): Promise<void> {
       if (promises.length) {
         const check = await ctx.ai.delivered(evidence, promises.map((e) => e.item))
         await resolveDone(ctx, check.delivered_ids, promises, by)
+      }
+
+      // "Thanks for sharing the bank statements": our team confirms it received a document, so the request it names
+      // closes too (4 Dec 2026, Ayurpet: it stayed open and the client got a reminder for a statement already sent).
+      // Same rule as the nudges (isReceiptAck + mentionsItem): a generic "thanks for sharing" closes nothing.
+      const docs = isReceiptAck(body) ? openOf(ctx, 'document', atMs).filter((e) => mentionsItem(body, e.item.item)) : []
+      if (docs.length) {
+        const check = await ctx.ai.delivered({ ...evidence, from: 'team' }, docs.map((e) => e.item))
+        await resolveDone(ctx, check.delivered_ids, docs, by)
       }
     }
 

@@ -12,7 +12,8 @@ export type EvalContextMessage = { id?: string; from: 'team' | 'client'; body: s
 
 export type TeamCase = { id: string; kind: 'team'; input: string; today?: string; context?: EvalContextMessage[]; expected: TeamExtraction }
 export type ClientCase = { id: string; kind: 'client'; input: string; context?: EvalContextMessage[]; open?: OpenItem[]; expected: ClientExtraction }
-export type DeliveryCase = { id: string; kind: 'delivery'; input: string; evidence: 'message' | 'file'; open: OpenItem[]; expected: DeliveryCheck }
+/** `from: 'team'`: our team's message confirming receipt, as the job sends it. */
+export type DeliveryCase = { id: string; kind: 'delivery'; input: string; evidence: 'message' | 'file'; from?: 'team'; open: OpenItem[]; expected: DeliveryCheck }
 /** A client or team message that may give an ETA for open document requests (TODAY = EVAL_TODAY). */
 export type EtaCase = { id: string; kind: 'eta'; from: 'team' | 'client'; input: string; context?: EvalContextMessage[]; open: OpenItem[]; expected: EtaCheck }
 export type EvalCase = TeamCase | ClientCase | DeliveryCase | EtaCase
@@ -303,6 +304,58 @@ export const EVAL_CASES: EvalCase[] = [
     input: 'Ledger_ABC_Traders.xlsx',
     open: [open('fu-d12a', 'document', 'Vendor ABC ledger'), open('fu-d12b', 'document', 'Sales register October')],
     expected: { delivered_ids: ['fu-d12a'] },
+  },
+  // 7 Dec 2026, Ayurpet: a bank's own export name, and our team confirming receipt, were both missed.
+  {
+    id: 'd13-bank-export-name',
+    kind: 'delivery',
+    evidence: 'file',
+    input: 'Account_Statement_Report_04-12-2026_1415hrs.XLSX',
+    open: [open('fu-d13a', 'document', 'Bank statements'), open('fu-d13b', 'document', 'Purchase invoices')],
+    expected: { delivered_ids: ['fu-d13a'] },
+  },
+  {
+    id: 'd14-team-thanks-for-sharing',
+    kind: 'delivery',
+    evidence: 'message',
+    from: 'team',
+    input: 'Thanks for sharing the Bank Statements divyanshu',
+    open: [open('fu-d14a', 'document', 'Bank statements'), open('fu-d14b', 'document', 'Purchase invoices')],
+    expected: { delivered_ids: ['fu-d14a'] },
+  },
+  {
+    id: 'd15-team-received-invoices',
+    kind: 'delivery',
+    evidence: 'message',
+    from: 'team',
+    input: 'Received the October purchase invoices sir, thank you',
+    open: [open('fu-d15a', 'document', 'Purchase invoices October'), open('fu-d15b', 'document', 'Bank statement October')],
+    expected: { delivered_ids: ['fu-d15a'] },
+  },
+  {
+    id: 'd16-cc-file-not-bank-statement',
+    kind: 'delivery',
+    evidence: 'file',
+    input: 'CreditCard_Statement_Nov2026.pdf',
+    open: [open('fu-d16a', 'document', 'Bank statements')],
+    expected: { delivered_ids: [] },
+  },
+  {
+    id: 'd17-team-thanks-other-document',
+    kind: 'delivery',
+    evidence: 'message',
+    from: 'team',
+    input: 'Thanks for sharing the sales register, bank statement is still awaited',
+    open: [open('fu-d17a', 'document', 'Bank statement November'), open('fu-d17b', 'document', 'Sales register November')],
+    expected: { delivered_ids: ['fu-d17b'] },
+  },
+  {
+    id: 'd18-bank-export-other-bank',
+    kind: 'delivery',
+    evidence: 'file',
+    input: 'HDFC_Account_Statement_Nov2026.xlsx',
+    open: [open('fu-d18a', 'document', 'ICICI bank statement November')],
+    expected: { delivered_ids: [] },
   },
   // ------------------------------------------------------------ eta: a date for open document requests (TODAY Wed 18 Nov)
   {

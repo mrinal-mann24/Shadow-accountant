@@ -166,6 +166,15 @@ describe('delivered()', () => {
     await ai.delivered({ kind: 'message', text: 'here is the OTP 445566 for login', at: 'x' }, OPEN)
     expect(calls[0].prompt).not.toContain('445566')
   })
+
+  it("marks our team's receipt confirmation as from our team", async () => {
+    const team = fake({ delivered_ids: [] })
+    await team.ai.delivered({ kind: 'message', from: 'team', text: 'Thanks for sharing the bank statements', at: 'x' }, OPEN)
+    expect(team.calls[0].prompt).toContain('<evidence kind="message" from="our team"')
+    const file = fake({ delivered_ids: [] })
+    await file.ai.delivered({ kind: 'file', text: 'HDFC_Statement_Oct.pdf', at: 'x' }, OPEN)
+    expect(file.calls[0].prompt).not.toContain('from=')
+  })
 })
 
 describe('prompt safety', () => {

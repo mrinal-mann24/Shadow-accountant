@@ -75,14 +75,20 @@ export type ClientExtraction = {
 /** Delivery check: which open items does this later message or file satisfy. */
 export type DeliveryCheck = { delivered_ids: string[] }
 
+/** The later message or file a delivery check reads. */
+export type DeliveryEvidence = { kind: 'message' | 'file'; text: string; at: string; from?: 'team' | 'client' }
+
 /** ETA check: the date (YYYY-MM-DD, IST) by which the client will send open document requests. */
 export type EtaCheck = { etas: { id: string; due_date: string }[] }
 
 export interface FollowUpAI {
   team(msg: ScanMessage, context: ScanMessage[], today: string): Promise<TeamExtraction>
   client(msg: ScanMessage, context: ScanMessage[], open: OpenItem[]): Promise<ClientExtraction>
-  /** `evidence` is a message body or a file name (+ caption). Returns ids from `open` it delivers, or []. */
-  delivered(evidence: { kind: 'message' | 'file'; text: string; at: string }, open: OpenItem[]): Promise<DeliveryCheck>
+  /**
+   * `evidence` is a message body or a file name (+ caption). Returns ids from `open` it delivers, or []. `from: 'team'`
+   * marks our team's message confirming it received a document ("Thanks for sharing the bank statements").
+   */
+  delivered(evidence: DeliveryEvidence, open: OpenItem[]): Promise<DeliveryCheck>
   /**
    * A client or team message that sets a date for the client to send open document requests ("will send by Friday",
    * "As discussed, you'll share it by 10th"). `open` holds document requests only. Returns [] when there is none.

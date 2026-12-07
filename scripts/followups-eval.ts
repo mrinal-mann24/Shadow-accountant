@@ -53,7 +53,7 @@ async function run(ai: FollowUpAI, c: EvalCase, usePrefilter: boolean): Promise<
     if (usePrefilter && !mightGiveEta(c.input)) return { etas: [] }
     return ai.eta(caseMessage(c), caseContext(c), c.open, EVAL_TODAY)
   }
-  return ai.delivered({ kind: c.evidence, text: c.input, at: '2026-11-18T06:30:00Z' }, c.open)
+  return ai.delivered({ kind: c.evidence, text: c.input, at: '2026-11-18T06:30:00Z', ...(c.from ? { from: c.from } : {}) }, c.open)
 }
 
 async function main(): Promise<void> {

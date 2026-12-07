@@ -515,6 +515,45 @@ describe('documents', () => {
     expect(e.store.resolve).toHaveBeenCalledTimes(1) // an id the model was not shown is ignored
   })
 
+  it("our team's 'thanks for sharing' closes the document request (7 Dec 2026, Ayurpet)", async () => {
+    const ai = docAI()
+    ai.team.mockImplementation(async (m: { message_id: string }) =>
+      m.message_id === 'd1' ? { promises: [], document_requests: [{ item: 'October bank statement' }] } : { promises: [], document_requests: [] },
+    )
+    const e = env({ store: fakeStore({ messages: [request] }), ai })
+    await run(e, { now: new Date(ist('2026-11-16T11:30:00')) })
+    e.store.messages.push(msg('t2', '2026-11-16T14:23:00', { team: true, body: 'Thanks for sharing the Bank Statements divyanshu' }))
+    e.ai.delivered.mockImplementation(async (_ev: unknown, open: { id: string }[]) => ({ delivered_ids: open.map((x) => x.id) }))
+    await run(e, { now: new Date(ist('2026-11-16T14:30:00')) })
+    expect(e.ai.delivered).toHaveBeenCalledWith(
+      { kind: 'message', from: 'team', text: 'Thanks for sharing the Bank Statements divyanshu', at: ist('2026-11-16T14:23:00') },
+      [expect.objectContaining({ id: 'fu1', kind: 'document' })],
+    )
+    expect(e.store.rows[0]).toMatchObject({ status: 'done', resolved_by: 'ai', resolved_message_id: 't2' })
+  })
+
+  it('a generic team ack that names no document closes nothing and calls no model', async () => {
+    const e = env({ store: fakeStore({ messages: [request] }), ai: docAI() })
+    await run(e, { now: new Date(ist('2026-11-16T11:30:00')) })
+    for (const [id, body] of [['g1', 'Thanks for sharing'], ['g2', 'Received the files, thank you'], ['g3', 'Got the call from your CA']]) {
+      e.store.messages.push(msg(id, '2026-11-17T10:00:00', { team: true, body }))
+    }
+    e.ai.delivered.mockImplementation(async (_ev: unknown, open: { id: string }[]) => ({ delivered_ids: open.map((x) => x.id) }))
+    await run(e, { now: new Date(ist('2026-11-17T10:05:00')) })
+    expect(e.ai.delivered).not.toHaveBeenCalled()
+    expect(e.store.rows[0].status).toBe('open')
+  })
+
+  it('a team chase never closes the document request', async () => {
+    const e = env({ store: fakeStore({ messages: [request] }), ai: docAI() })
+    await run(e, { now: new Date(ist('2026-11-16T11:30:00')) })
+    e.store.messages.push(msg('t3', '2026-11-17T11:00:00', { team: true, body: 'Bank statement not received yet, please share' }))
+    e.ai.delivered.mockImplementation(async (_ev: unknown, open: { id: string }[]) => ({ delivered_ids: open.map((x) => x.id) }))
+    await run(e, { now: new Date(ist('2026-11-17T11:05:00')) })
+    expect(e.ai.delivered).not.toHaveBeenCalled()
+    expect(e.store.rows[0].status).toBe('open')
+  })
+
   it('a client message can deliver the document', async () => {
     const e = env({ store: fakeStore({ messages: [request] }), ai: docAI() })
     await run(e, { now: new Date(ist('2026-11-16T11:30:00')) })
