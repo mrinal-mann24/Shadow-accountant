@@ -4,6 +4,7 @@ import { notFound } from 'next/navigation'
 import { CalendarDays, Sparkles } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { BucketControl } from '@/components/accountant/bucket-control'
+import { ClientScopePanel } from '@/components/accountant/client-scope'
 import { FilesGrid } from '@/components/accountant/files-grid'
 import { ScrollToHash } from '@/components/accountant/scroll-to-hash'
 import { FollowUpsPanel } from '@/components/accountant/follow-ups'
@@ -17,10 +18,25 @@ import { TimelineCard, type GroupChip } from '@/components/client360/timeline'
 import { requireUser } from '@/lib/auth/session'
 import type { AppUser } from '@/lib/auth/types'
 import { getClientBucket } from '@/lib/buckets'
-import { getClient, getScoreHistory, getTimeline, listClients, listConversations, listDocuments, listFollowUps, listMeetings, parentFolderName } from '@/lib/data'
+import { istYmd } from '@/lib/client-scope/logic'
+import type { StoredScope } from '@/lib/client-scope/logic'
+import {
+  getClient,
+  getClientScope,
+  getScoreHistory,
+  getTimeline,
+  listClients,
+  listConversations,
+  listDocuments,
+  listFollowUps,
+  listMeetings,
+  parentFolderName,
+  SCOPE_EDIT_ROLES,
+} from '@/lib/data'
 import type { ClientDetail, ClientListItem } from '@/lib/data/types'
 import type { FollowUpView } from '@/lib/followups/types'
 import { followUpFormAction } from './follow-up-actions'
+import { saveMeetingNotesAction, scopeFormAction } from './scope-actions'
 
 export const metadata: Metadata = { title: 'Client' }
 export const dynamic = 'force-dynamic'
@@ -41,6 +57,16 @@ async function loadFollowUps(user: AppUser, clientId: string): Promise<FollowUpV
     return [...open, ...recent.filter((f) => !openIds.has(f.id))]
   } catch (e) {
     console.error('[client] follow-ups load failed', e)
+    return null
+  }
+}
+
+/** The client's written scope. Fails soft (null: the panel says it could not be read). */
+async function loadScope(user: AppUser, clientId: string): Promise<StoredScope | null> {
+  try {
+    return await getClientScope(user, clientId)
+  } catch (e) {
+    console.error('[client] scope load failed', e)
     return null
   }
 }
@@ -81,7 +107,7 @@ export default async function ClientPage({
   const client = await getClient(user, id)
   if (!client) notFound()
 
-  const [history, tickets, documents, meetings, timeline, bucket, followUps, parent, visibleClients] = await Promise.all([
+  const [history, tickets, documents, meetings, timeline, bucket, followUps, parent, visibleClients, scope] = await Promise.all([
     getScoreHistory(user, id, 30),
     listConversations(user, { clientId: id }),
     listDocuments(user, id, { clientOnly: true }),
@@ -96,6 +122,7 @@ export default async function ClientPage({
       console.error('[client] group list load failed', e)
       return [] as ClientListItem[]
     }),
+    loadScope(user, id),
   ])
   const parentFolder = parent
   const now = new Date()
@@ -105,6 +132,11 @@ export default async function ClientPage({
   const name = businessName(client.whatsappGroupName, client.name)
   const dealName = client.name.trim().toLowerCase() !== name.toLowerCase() ? client.name : null
   const family = groupFamily(client, visibleClients)
+  const canEditScope = !user.viewingAs && (SCOPE_EDIT_ROLES as readonly string[]).includes(user.role)
+  const meetingOptions = meetings.map((m) => ({
+    id: m.id,
+    label: [m.subject ?? 'Meeting', formatDate(m.start ?? m.date)].filter(Boolean).join(', '),
+  }))
 
   const profile: [string, string | null][] = [
     ['Legal name', client.legalName],
@@ -202,6 +234,23 @@ export default async function ClientPage({
         </div>
 
         <div className="flex min-w-0 flex-col gap-4">
+          <div id="scope" className="scroll-mt-20">
+            <Section title="Scope">
+              <ClientScopePanel
+                clientId={client.id}
+                clientName={name}
+                scope={scope}
+                meetings={meetingOptions}
+                today={istYmd(now.toISOString())}
+                senderName={user.viewingAs ? null : user.name}
+                canEdit={canEditScope}
+                canAddNotes={!user.viewingAs}
+                notesAction={saveMeetingNotesAction}
+                scopeAction={scopeFormAction}
+              />
+            </Section>
+          </div>
+
           <Section title="Health">
             {client.serviceScore === null ? (
               <EmptyState>Not scored yet. Scores appear after the daily health score run.</EmptyState>

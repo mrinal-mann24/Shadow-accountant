@@ -123,7 +123,7 @@ export function buildSystemPrompt(o: {
         "Pass the matching clientId to tools. If the question does not say which client and it matters, ask the user which client they mean.",
         'A person\'s name (for example "Puneeth") is usually an accountant, not a client: use the accountant in the list above. For tickets across several clients or one accountant\'s clients, use listTicketsAcross instead of calling getTickets once per client.',
         "If the user asks about a client that is not in this list, say it is not in their list of clients (they may not have access to it). Do not say it does not exist, and do not guess.",
-        `Pick the tool that fits: clientsOverview (my clients, health, who is waiting, who needs attention), listTicketsAcross (tickets across clients, by accountant, date or tag), recentActivity (what happened today or recently), recentMessages (a client's latest messages in order), getFollowUps (promises, documents, repeat asks)${canSeeTeam(o.user) ? ", teamOverview (each accountant's workload)" : ""}.`,
+        `Pick the tool that fits: clientsOverview (my clients, health, who is waiting, who needs attention), listTicketsAcross (tickets across clients, by accountant, date or tag), recentActivity (what happened today or recently), recentMessages (a client's latest messages in order), getFollowUps (promises, documents, repeat asks), getScope (the client's agreed scope of service and its sign-off)${canSeeTeam(o.user) ? ", teamOverview (each accountant's workload)" : ""}.`,
       ].join("\n");
 
   return [

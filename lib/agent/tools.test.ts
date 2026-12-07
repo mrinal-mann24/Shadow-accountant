@@ -321,6 +321,23 @@ describe('portfolio, activity, messages, follow-ups and team tools', () => {
     expect(due.items.map((i: { item: string }) => i.item)).toEqual(['item f3'])
   })
 
+  it('getScope: cites the current scope with its sign-off, masks credentials, and says when there is none', async () => {
+    const version = {
+      version: 2, text: 'Client sends: bank statements by the 5th, portal password: Abc@123', writtenBy: 'Asha', writtenAt: '2026-12-07T10:00:00Z',
+      sourceMeetingId: null, sharedOn: '2026-12-07', sharedVia: 'whatsapp' as const, sharedBy: 'Asha', signedOffOn: '2026-12-08',
+      signedOffVia: 'whatsapp' as const, signedOffBy: 'Asha', signedOffNote: 'Agreed',
+    }
+    const getClientScope = vi.fn(async (_u: AppUser, id: string) => (id === 'c1' ? { current: version, history: [{ ...version, version: 1 }] } : { current: null, history: [] }))
+    const { tools } = setup(scope, { getClientScope })
+    const out = await run(tools.getScope, { clientId: 'c1' })
+    expect(getClientScope).toHaveBeenCalledWith(user, 'c1')
+    expect(out.items[0]).toMatchObject({ status: 'Signed off', version: 2, signedOffOn: '2026-12-08', clientReply: 'Agreed', earlierVersions: 1 })
+    expect(out.items[0].text).not.toContain('Abc@123')
+    expect(out.items[0].citation).toMatchObject({ kind: 'client', link: '/clients/c1#scope' })
+    expect((await run(tools.getScope, { clientId: 'c2' })).note).toMatch(/No scope/)
+    expect((await run(tools.getScope, { clientId: 'cX' })).error).toBeTruthy()
+  })
+
   it('teamOverview exists only for Admins and Engineers (not in view as)', () => {
     expect('teamOverview' in setup(scope).tools).toBe(false) // senior accountant
     const make = (u: AppUser) =>

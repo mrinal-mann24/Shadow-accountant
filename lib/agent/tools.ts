@@ -3,8 +3,10 @@ import { tool } from 'ai'
 import { z } from 'zod'
 import { maskCredentials, maskNullable } from '@/lib/ai/redact'
 import type { AppUser } from '@/lib/auth/types'
+import { scopeStatus, STATUS_LABEL, type StoredScope } from '@/lib/client-scope/logic'
 import {
   getClient,
+  getClientScope,
   getTeamOverview,
   listClients,
   listConversations,
@@ -54,6 +56,8 @@ export type ToolDeps = {
   listDocuments: (user: AppUser, clientId: string) => Promise<DocumentItem[]>
   listMeetings: (user: AppUser, clientId: string) => Promise<MeetingItem[]>
   getClient: (user: AppUser, clientId: string) => Promise<ClientDetail | null>
+  /** The client's written scope; null when out of scope. */
+  getClientScope: (user: AppUser, clientId: string) => Promise<StoredScope | null>
   /** Embedding of the search text, or null when embeddings are not available. */
   embedQuery: (text: string) => Promise<number[] | null>
   listClients: (user: AppUser, f: { status?: 'active' | 'inactive' | 'all' }) => Promise<ClientListItem[]>
@@ -72,6 +76,7 @@ export const defaultToolDeps: ToolDeps = {
   listDocuments,
   listMeetings,
   getClient,
+  getClientScope,
   listClients,
   listMessages,
   listRecentActivity,
@@ -625,7 +630,47 @@ export function createChatTools(ctx: Ctx) {
     },
   })
 
-  const tools = { searchMessages, getTickets, listTicketsAcross, getFiles, getMeetings, getClientProfile, clientsOverview, recentMessages, recentActivity, getFollowUps }
+  const getScope = tool({
+    description:
+      "The client's written scope of service (what we do and do not do, what the client sends, deliverables, fees), agreed after the onboarding call, with whether it was shared with the client and signed off. Use for questions like \"is this in scope\" or \"what did we agree with this client\".",
+    inputSchema: z.object({ clientId: clientIdField }),
+    execute: async ({ clientId }) => {
+      const c = toolClientId(scope, clientId)
+      if (!c.ok) return { items: [], error: c.error }
+      const s = await deps.getClientScope(user, c.clientId)
+      if (!s?.current) return { items: [], note: 'No scope has been written for this client in Shadow yet.' }
+      const v = s.current
+      const citation = registry.add({
+        kind: 'client',
+        id: `scope-${c.clientId}-v${v.version}`,
+        clientId: c.clientId,
+        at: v.writtenAt || null,
+        label: `Scope v${v.version}, ${shorten(names.get(c.clientId) ?? '', 40)}, written ${formatCitationDate(v.writtenAt, timeZone)}`,
+        link: `${sourceLink('client', c.clientId, c.clientId)}#scope`,
+      })
+      return {
+        items: [
+          {
+            n: citation.n,
+            citation,
+            status: STATUS_LABEL[scopeStatus(s)],
+            version: v.version,
+            text: maskCredentials(v.text),
+            writtenBy: v.writtenBy,
+            writtenAt: v.writtenAt,
+            sharedOn: v.sharedOn,
+            sharedVia: v.sharedVia,
+            signedOffOn: v.signedOffOn,
+            signedOffVia: v.signedOffVia,
+            clientReply: maskNullable(v.signedOffNote),
+            earlierVersions: s.history.length,
+          },
+        ],
+      }
+    },
+  })
+
+  const tools = { searchMessages, getTickets, listTicketsAcross, getFiles, getMeetings, getClientProfile, clientsOverview, recentMessages, recentActivity, getFollowUps, getScope }
 
   // Team workload is for Admins and Engineers only (lib/data getTeamOverview checks the role again).
   if ((user.role === 'admin' || user.role === 'engineer') && !user.viewingAs && !scope.fixedClientId) {
