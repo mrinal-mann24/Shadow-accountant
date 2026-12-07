@@ -4,6 +4,7 @@ import { AlertTriangle } from 'lucide-react'
 import { Skeleton } from '@/components/ui/skeleton'
 import { GtmOverlays, GtmStatusLine } from '@/components/gtm/panels'
 import { GtmProvider } from '@/components/gtm/provider'
+import { OpsLinkOverlays, OpsLinkProvider } from '@/components/gtm/ops-link'
 import { requireUser } from '@/lib/auth/session'
 import { GtmNotConnectedError, GtmSheetError, serviceAccountEmail } from '@/lib/gtm/google'
 import { canUseGtm } from '@/lib/gtm/guard'
@@ -56,9 +57,12 @@ async function GtmData({ userName, children }: { userName: string; children: Rea
   }
   return (
     <GtmProvider initial={data} userName={userName}>
-      <GtmStatusLine />
-      {children}
-      <GtmOverlays />
+      <OpsLinkProvider>
+        <GtmStatusLine />
+        {children}
+        <GtmOverlays />
+        <OpsLinkOverlays />
+      </OpsLinkProvider>
     </GtmProvider>
   )
 }

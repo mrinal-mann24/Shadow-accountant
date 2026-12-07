@@ -9,6 +9,7 @@ import { BUCKET_DESC, PATHS, PATH_DESC, STAGES, STAGE_DESC, STUCK } from '@/lib/
 import { areaOptions, boardColumns, columnOf, dropStatus, filterLeads, isOverdue, missingNext, ownerOptions, pathCounts, type FunnelFilter } from '@/lib/gtm/logic'
 import type { Lead } from '@/lib/gtm/types'
 import { cn } from '@/lib/utils'
+import { OpsCardPill, OpsReadyStrip } from './ops-link'
 import { Stars } from './panels'
 import { useGtm } from './provider'
 import { GtmTitle, NativeSelect, Pill, ScorePill, Segmented } from './ui'
@@ -136,6 +137,7 @@ export function BoardView() {
         <ModeBar />
       </GtmTitle>
       <FiltersBar />
+      <OpsReadyStrip />
       <div className="mt-4 -mx-4 overflow-x-auto px-4 pb-4 md:-mx-8 md:px-8">
         <div className="flex min-w-max gap-3">
           {columns.map((col) => {
@@ -243,6 +245,7 @@ function LeadCard({ lead: l, showStatus }: { lead: Lead; showStatus: boolean }) 
           <Stars lead={l} />
         </div>
       )}
+      <OpsCardPill brand={l.brand} />
       <p className="mt-1.5 text-[11.5px] leading-relaxed text-muted-foreground">
         <span title={l.bucketReason}>
           {l.bucket} {Math.round(l.bucketConf * 100)}%

@@ -14,6 +14,7 @@ import { ONBOARDING_TARGET, PATH_DESC, STAGES } from '@/lib/gtm/constants'
 import { editDiff, expansionStars, formatEta, formFromLead, isOverdue, missingNext, statusChangeError, type LeadForm } from '@/lib/gtm/logic'
 import type { DraftResult, Lead, LeadUpdates } from '@/lib/gtm/types'
 import { cn } from '@/lib/utils'
+import { LeadOpsSection } from './ops-link'
 import { useGtm } from './provider'
 import { fmtDate, Pill, Toasts, verdictTone } from './ui'
 
@@ -139,6 +140,7 @@ function LeadDrawer() {
             </SheetHeader>
             <div className="px-5 py-4">
               <NextStepCard lead={l} today={today} />
+              <LeadOpsSection lead={l} />
               {l.bucketReason && <p className="mt-3 text-[13px] text-muted-foreground">{l.bucketReason}</p>}
               {l.scoreCap && <p className="mt-1 text-[13px] text-warning">{l.scoreCap}</p>}
               <Tabs defaultValue="trail" className="mt-4">

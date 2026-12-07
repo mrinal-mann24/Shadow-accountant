@@ -10,6 +10,7 @@ import { ScrollToHash } from '@/components/accountant/scroll-to-hash'
 import { FollowUpsPanel } from '@/components/accountant/follow-ups'
 import { ticketReadOnlyNote, formatDate, formatDateTime, safeHref } from '@/components/accountant/logic'
 import { TicketList } from '@/components/accountant/ticket-list'
+import { WhatsappGroupForm } from '@/components/accountant/whatsapp-group-form'
 import { EmptyState, HealthValue, ScoreTrend, Section } from '@/components/accountant/ui'
 import { ChatPanel } from '@/components/chat/chat-panel'
 import { ClientHeader } from '@/components/client360/client-header'
@@ -36,6 +37,7 @@ import {
 import type { ClientDetail, ClientListItem } from '@/lib/data/types'
 import type { FollowUpView } from '@/lib/followups/types'
 import { followUpFormAction } from './follow-up-actions'
+import { setWhatsappGroupAction } from './group-actions'
 import { saveMeetingNotesAction, scopeFormAction } from './scope-actions'
 
 export const metadata: Metadata = { title: 'Client' }
@@ -133,6 +135,7 @@ export default async function ClientPage({
   const dealName = client.name.trim().toLowerCase() !== name.toLowerCase() ? client.name : null
   const family = groupFamily(client, visibleClients)
   const canEditScope = !user.viewingAs && (SCOPE_EDIT_ROLES as readonly string[]).includes(user.role)
+  const canAddGroup = !client.whatsappGroupId && !user.viewingAs && (user.role === 'admin' || user.role === 'engineer')
   const meetingOptions = meetings.map((m) => ({
     id: m.id,
     label: [m.subject ?? 'Meeting', formatDate(m.start ?? m.date)].filter(Boolean).join(', '),
@@ -234,6 +237,11 @@ export default async function ClientPage({
         </div>
 
         <div className="flex min-w-0 flex-col gap-4">
+          {canAddGroup && (
+            <Section title="WhatsApp group">
+              <WhatsappGroupForm clientId={client.id} action={setWhatsappGroupAction} />
+            </Section>
+          )}
           <div id="scope" className="scroll-mt-20">
             <Section title="Scope">
               <ClientScopePanel

@@ -12,6 +12,15 @@ export { getTeamOverview, getSystemHealth, getCouncilUsage, retryProcessing } fr
 export { listFollowUps, listDueFollowUps, followUpAction } from './followups'
 export { saveClientTranscript } from './transcripts'
 export { getClientScope, changeClientScope, SCOPE_EDIT_ROLES } from './client-scope'
+export {
+  getOpsLinkData,
+  getOpsLinks,
+  getOpsClientSummary,
+  changeOpsLink,
+  createOpsClient,
+  setWhatsappGroup,
+  GTM_OPS_ROLES,
+} from './gtm-ops'
 export { scopeOf, canAccessClient, scopedClientIds } from './scope'
 export { ForbiddenError, ViewAsReadOnlyError } from '@/lib/auth/roles'
 export type * from './types'
