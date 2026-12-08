@@ -1305,6 +1305,82 @@ export type Database = {
         }
         Relationships: []
       }
+      // Added by hand from supabase/applied/2026-12-08-shadow-issues.sql until the types are regenerated.
+      shadow_issues: {
+        Row: {
+          activity: Json
+          area: string
+          assignee_email: string | null
+          closed_at: string | null
+          context: Json
+          created_at: string
+          description: string
+          duplicate_of: number | null
+          id: string
+          number: number
+          priority: string | null
+          reporter_email: string
+          reporter_name: string
+          reporter_role: string
+          severity: string | null
+          source: string
+          status: string
+          title: string
+          type: string
+          updated_at: string
+        }
+        Insert: {
+          activity?: Json
+          area?: string
+          assignee_email?: string | null
+          closed_at?: string | null
+          context?: Json
+          created_at?: string
+          description?: string
+          duplicate_of?: number | null
+          id?: string
+          priority?: string | null
+          reporter_email: string
+          reporter_name: string
+          reporter_role: string
+          severity?: string | null
+          source?: string
+          status?: string
+          title: string
+          type: string
+          updated_at?: string
+        }
+        Update: {
+          activity?: Json
+          area?: string
+          assignee_email?: string | null
+          closed_at?: string | null
+          context?: Json
+          created_at?: string
+          description?: string
+          duplicate_of?: number | null
+          id?: string
+          priority?: string | null
+          reporter_email?: string
+          reporter_name?: string
+          reporter_role?: string
+          severity?: string | null
+          source?: string
+          status?: string
+          title?: string
+          type?: string
+          updated_at?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "shadow_issues_duplicate_of_fkey"
+            columns: ["duplicate_of"]
+            isOneToOne: false
+            referencedRelation: "shadow_issues"
+            referencedColumns: ["number"]
+          },
+        ]
+      }
       // Added by hand from supabase/applied/2026-11-19-teams-chat.sql until the types are regenerated.
       teams_chat: {
         Row: {

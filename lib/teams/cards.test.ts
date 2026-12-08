@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import {
+  issueUpdateCard,
+  issueUrl,
+  newIssueCard,
   cardAttachment,
   escalationCard,
   filesCard,
@@ -398,7 +401,7 @@ describe('helpCard', () => {
     const s = json(helpCard({ siteUrl: SITE }))
     for (const cmd of ['link <accountant email>', 'link escalations', 'unlink', 'channels', 'help']) expect(s).toContain(cmd)
     expect(s).toContain('In this chat')
-    for (const cmd of ['new chat', 'save this for']) expect(s).toContain(cmd)
+    for (const cmd of ['new chat', 'save this for', 'bug <what happened>', 'idea <what>', 'question: <what>', 'my issues']) expect(s).toContain(cmd)
     expect(s).not.toContain('—')
   })
 })
@@ -672,5 +675,35 @@ describe('parseFollowUpAction', () => {
   it('followUpRefParts reads what and n', () => {
     expect(followUpRefParts('fu:f-1:chase:3', 'f-1')).toEqual({ what: 'chase', n: 3 })
     expect(followUpRefParts('fu:f-1:chase:3', 'f-2')).toBeNull()
+  })
+})
+
+describe('Shadow Issues cards', () => {
+  const i = {
+    number: 7,
+    type: 'feature' as const,
+    title: 'Add a [link](https://evil.example) filter',
+    description: '',
+    area: 'teams' as const,
+    severity: null,
+    reporter_name: 'Ira',
+    reporter_role: 'intern' as const,
+    context: {},
+  }
+
+  it('makes reporter text plain (no links), and links only to the issue in Shadow', () => {
+    const c = newIssueCard(i, { siteUrl: 'https://shadow.test/' })
+    const body = JSON.stringify(c.body)
+    expect(body).toContain('New idea: SHD-7')
+    expect(body).not.toContain('evil.example')
+    expect(body).toContain('Ira (Intern)')
+    expect(c.actions).toEqual([{ type: 'Action.OpenUrl', title: 'Open in Shadow', url: 'https://shadow.test/issues/SHD-7' }])
+    expect(issueUrl('https://shadow.test', 7)).toBe('https://shadow.test/issues/SHD-7')
+  })
+
+  it('a comment card shows who wrote it and the text', () => {
+    const c = issueUpdateCard(i, { kind: 'comment', by: 'Eng', note: 'Shipped today' }, { siteUrl: 'https://shadow.test' })
+    expect(JSON.stringify(c.body)).toContain('Eng wrote:')
+    expect(JSON.stringify(c.body)).toContain('Shipped today')
   })
 })

@@ -6,6 +6,18 @@ import { z } from 'zod'
 import { maskCredentials, maskTaxIds } from '@/lib/ai/redact'
 import { isTag, TAG_LABELS } from '@/components/accountant/ticket-intent'
 import type { FollowUpAction, FollowUpCardData, FollowUpView } from '@/lib/followups/types'
+import { ROLE_LABELS } from '@/lib/auth/types'
+import {
+  DESCRIPTION_MAX,
+  ISSUE_AREA_LABELS,
+  ISSUE_STATUS_LABELS,
+  ISSUE_TYPE_LABELS,
+  ISSUE_TYPES,
+  issueKey,
+  TITLE_MAX,
+  type IssueRow,
+  type IssueType,
+} from '@/lib/issues/types'
 import type {
   AdaptiveCard,
   CardActionData,
@@ -332,6 +344,13 @@ export function helpCard(o: { siteUrl: string }): AdaptiveCard {
         ['new chat', 'Forget our earlier messages and start fresh'],
         ['help', 'Show this card'],
       ]),
+      text('Problems and ideas about Shadow itself (go to the Engineer, not a client ticket)', { weight: 'Bolder', spacing: 'Medium' }),
+      facts([
+        ['bug <what happened>', 'Something broken or wrong in Shadow. The first line is the title, the rest the detail. Press Send on the card.'],
+        ['idea <what>', 'Something Shadow should do'],
+        ['question: <what>', 'How something in Shadow works (with the colon, so ordinary questions still come to me)'],
+        ['my issues', 'Your open issues and their status. You get a message here when the Engineer comments or closes one.'],
+      ]),
       text('Team channels (optional, Admin or Engineer, typed in the channel)', { weight: 'Bolder', spacing: 'Medium' }),
       facts([
         ['link <accountant email>', 'Also post this accountant’s tickets to this channel, for anyone who has not opened this chat'],
@@ -342,6 +361,129 @@ export function helpCard(o: { siteUrl: string }): AdaptiveCard {
     ],
     [openUrl('Open Shadow', base(o.siteUrl))],
   )
+}
+
+// ---------------------------------------------------------------- Shadow Issues (specs/shadow-issues-v1.md)
+
+export const MAX_ISSUE_TEXT = 600
+
+export function issueUrl(siteUrl: string, number: number): string {
+  return `${base(siteUrl)}/issues/${issueKey(number)}`
+}
+
+type IssueForCard = Pick<IssueRow, 'number' | 'type' | 'title' | 'description' | 'area' | 'severity' | 'reporter_name' | 'reporter_role'> & {
+  context: Pick<IssueRow['context'], 'page'>
+}
+
+/** For the Engineers: a new issue. Blockers say so in the heading. Link only, no buttons. */
+export function newIssueCard(i: IssueForCard, o: { siteUrl: string }): AdaptiveCard {
+  const kind = i.severity === 'blocker' ? `Blocker ${ISSUE_TYPE_LABELS[i.type].toLowerCase()}` : `New ${ISSUE_TYPE_LABELS[i.type].toLowerCase()}`
+  const body: unknown[] = [heading(`${kind}: ${issueKey(i.number)}`), text(safe(i.title, MAX_TITLE), { weight: 'Bolder' })]
+  const details = safe(i.description, MAX_ISSUE_TEXT)
+  if (details) body.push(text(details))
+  body.push(
+    facts([
+      ['Raised by', `${safe(i.reporter_name, 80)} (${ROLE_LABELS[i.reporter_role]})`],
+      ['Where', ISSUE_AREA_LABELS[i.area]],
+      ['Page', i.context.page ? safe(i.context.page, 200) : ''],
+    ]),
+  )
+  return card(body, [openUrl('Open in Shadow', issueUrl(o.siteUrl, i.number))])
+}
+
+export type IssueUpdate =
+  | { kind: 'closed'; status: 'done' | 'wont_do' | 'duplicate'; duplicateOf: number | null; by: string; note: string | null; noteBy: string | null }
+  | { kind: 'comment'; by: string; note: string }
+  | { kind: 'reply'; by: string; note: string }
+
+function updateHeading(key: string, u: IssueUpdate): string {
+  if (u.kind === 'comment') return `New comment on ${key}`
+  if (u.kind === 'reply') return `Reply on ${key}`
+  if (u.status === 'done') return `${key} is done`
+  if (u.status === 'wont_do') return `${key} will not be done`
+  return u.duplicateOf === null ? `${key} was closed as a duplicate` : `${key} is a duplicate of ${issueKey(u.duplicateOf)}`
+}
+
+/**
+ * For the reporter (closed, or a comment from the Engineer) or the Engineers (a reply from the reporter). The note is
+ * the comment, or for a close the latest comment since the last status change, with its own author. Link only.
+ */
+export function issueUpdateCard(i: Pick<IssueRow, 'number' | 'title'>, u: IssueUpdate, o: { siteUrl: string }): AdaptiveCard {
+  const body: unknown[] = [heading(updateHeading(issueKey(i.number), u)), text(safe(i.title, MAX_TITLE), { weight: 'Bolder' })]
+  const note = safe(u.note, MAX_ISSUE_TEXT)
+  const by = safe(u.by, 80) || 'someone'
+  const author = u.kind === 'closed' ? safe(u.noteBy, 80) || by : by
+  if (u.kind === 'closed') body.push(text(`By ${by}`, { isSubtle: true }))
+  if (note) body.push(text(u.kind === 'closed' ? `Latest note, from ${author}:` : `${author} wrote:`, { isSubtle: true, spacing: 'Medium' }), text(note))
+  return card(body, [openUrl('Open in Shadow', issueUrl(o.siteUrl, i.number))])
+}
+
+// ---------------------------------------------------------------- Shadow Issues from the bot (bug / idea / question)
+
+export const ISSUE_VERB = 'issue'
+
+export type IssueDraft = { type: IssueType; title: string; description: string }
+export type IssueDraftHandled = { action: 'sent'; key: string; number: number } | { action: 'cancelled' }
+
+/**
+ * "Send this to the Engineer?" with Send / Cancel. The draft travels in the buttons' own data (no table), and is
+ * checked again on the click. After a click it shows "Sent as SHD-12" or "Cancelled" instead of the buttons.
+ */
+export function issueDraftCard(d: IssueDraft, o: { siteUrl: string; handled?: IssueDraftHandled }): AdaptiveCard {
+  const body: unknown[] = [
+    heading(o.handled?.action === 'sent' ? `Sent as ${o.handled.key}` : `Send this ${ISSUE_TYPE_LABELS[d.type].toLowerCase()} to the Engineer?`),
+    text(safe(d.title, MAX_TITLE), { weight: 'Bolder' }),
+  ]
+  const details = safe(d.description, MAX_ISSUE_TEXT)
+  if (details) body.push(text(details))
+  body.push(facts([['Type', ISSUE_TYPE_LABELS[d.type]], ['Where', ISSUE_AREA_LABELS.teams]]))
+  if (o.handled?.action === 'sent') {
+    body.push(text('You will get a message here when the Engineer replies or closes it.', { isSubtle: true }))
+    return card(body, [openUrl('Open in Shadow', issueUrl(o.siteUrl, o.handled.number))])
+  }
+  if (o.handled?.action === 'cancelled') return card([...body, text('Cancelled. Nothing was sent.', { isSubtle: true })], [])
+  body.push(text('This goes to the Shadow Engineer as an issue about Shadow itself, not a client ticket.', { isSubtle: true }))
+  // Cancel carries no detail (the cancelled card does not need it), so the text is in the card's data only once.
+  const button = (title: string, action: 'send' | 'cancel', extra: Record<string, unknown> = {}) => ({
+    type: 'Action.Execute',
+    title,
+    verb: ISSUE_VERB,
+    data: { action, ...d, ...(action === 'cancel' ? { description: '' } : {}) },
+    ...extra,
+  })
+  return card(body, [button('Send', 'send', { style: 'positive' }), button('Cancel', 'cancel')])
+}
+
+const issueDraftSchema = z.object({
+  action: z.object({
+    type: z.literal('Action.Execute'),
+    verb: z.literal(ISSUE_VERB),
+    data: z.object({
+      action: z.enum(['send', 'cancel']),
+      type: z.enum(ISSUE_TYPES),
+      title: z.string().max(TITLE_MAX * 2),
+      description: z.string().max(DESCRIPTION_MAX * 2),
+    }),
+  }),
+})
+
+/** The click on an issue draft card, or null. Length is only bounded here; createIssue checks the text again. */
+export function parseIssueDraftAction(value: unknown): ({ action: 'send' | 'cancel' } & IssueDraft) | null {
+  const r = issueDraftSchema.safeParse(value)
+  return r.success ? r.data.action.data : null
+}
+
+export const MAX_MY_ISSUES = 10
+
+/** The reporter's open issues ("my issues"), newest first, each with its status. */
+export function myIssuesCard(rows: Pick<IssueRow, 'number' | 'title' | 'status'>[], o: { siteUrl: string }): AdaptiveCard {
+  const body: unknown[] = [heading(rows.length ? `Your open issues (${rows.length})` : 'You have no open issues')]
+  if (rows.length === 0) body.push(text('To raise one, type bug, idea or question and then what happened.', { isSubtle: true }))
+  for (const r of rows.slice(0, MAX_MY_ISSUES)) {
+    body.push(text(`${issueKey(r.number)} · ${ISSUE_STATUS_LABELS[r.status]}`, { weight: 'Bolder', spacing: 'Medium' }), text(safe(r.title, MAX_TITLE)))
+  }
+  if (rows.length > MAX_MY_ISSUES) body.push(text(`+ ${rows.length - MAX_MY_ISSUES} more`, { isSubtle: true }))
+  return card(body, [openUrl('Open in Shadow', `${base(o.siteUrl)}/issues`)])
 }
 
 /** Wraps a card as a message with one Adaptive Card attachment. */

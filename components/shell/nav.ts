@@ -2,7 +2,7 @@
 import type { AppUser } from '@/lib/auth/types'
 
 export type NavIcon =
-  | 'home' | 'clients' | 'tickets' | 'ask' | 'team' | 'assignment' | 'users' | 'system'
+  | 'home' | 'clients' | 'tickets' | 'ask' | 'team' | 'assignment' | 'users' | 'system' | 'issues'
   | 'board' | 'funnel' | 'weekly' | 'likely' | 'partners' | 'nonrest' | 'social' | 'chat' | 'sentiment' | 'stages'
 export type NavItem = { href: string; label: string; icon: NavIcon }
 
@@ -42,16 +42,19 @@ const TEAM: NavItem = { href: '/admin', label: 'Team', icon: 'team' }
 const ASSIGNMENT: NavItem = { href: '/admin/assignment', label: 'Assignment', icon: 'assignment' }
 const USERS: NavItem = { href: '/admin/users', label: 'Users and roles', icon: 'users' }
 const SYSTEM: NavItem = { href: '/engineer', label: 'System', icon: 'system' }
+// Shadow Issues (bugs and ideas about Shadow itself): Admins and Engineers see all, everyone else what they raised.
+const ISSUES: NavItem = { href: '/issues', label: 'Issues', icon: 'issues' }
+const MY_ISSUES: NavItem = { href: '/issues', label: 'My issues', icon: 'issues' }
 
 /** An engineer viewing as an accountant has role senior_accountant, so gets the accountant nav. */
 export function navForUser(user: AppUser): NavItem[] {
   switch (user.role) {
     case 'admin':
-      return [...ACCOUNTANT, TEAM, ASSIGNMENT, USERS]
+      return [...ACCOUNTANT, TEAM, ASSIGNMENT, USERS, ISSUES]
     case 'engineer':
-      return [...ACCOUNTANT, TEAM, SYSTEM]
+      return [...ACCOUNTANT, TEAM, ISSUES, SYSTEM]
     default:
-      return ACCOUNTANT
+      return [...ACCOUNTANT, MY_ISSUES]
   }
 }
 

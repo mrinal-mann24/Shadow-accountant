@@ -6,18 +6,25 @@ const base: AppUser = { id: '1', email: 'a@x.com', name: 'A', role: 'senior_acco
 const labels = (u: AppUser) => navForUser(u).map((i) => i.label)
 
 describe('navForUser', () => {
-  it('senior accountant: Home, Clients, Tickets, Ask Shadow', () => {
-    expect(labels(base)).toEqual(['Home', 'Clients', 'Tickets', 'Ask Shadow'])
+  it('senior accountant: Home, Clients, Tickets, Ask Shadow, My issues', () => {
+    expect(labels(base)).toEqual(['Home', 'Clients', 'Tickets', 'Ask Shadow', 'My issues'])
   })
-  it('admin adds Team, Assignment and Users and roles', () => {
-    expect(labels({ ...base, role: 'admin' })).toEqual(['Home', 'Clients', 'Tickets', 'Ask Shadow', 'Team', 'Assignment', 'Users and roles'])
+  it('intern gets the same, with My issues', () => {
+    expect(labels({ ...base, role: 'intern', vaId: null })).toEqual(['Home', 'Clients', 'Tickets', 'Ask Shadow', 'My issues'])
   })
-  it('engineer adds Team and System', () => {
-    expect(labels({ ...base, role: 'engineer' })).toEqual(['Home', 'Clients', 'Tickets', 'Ask Shadow', 'Team', 'System'])
+  it('admin adds Team, Assignment, Users and roles and Issues', () => {
+    expect(labels({ ...base, role: 'admin' })).toEqual(['Home', 'Clients', 'Tickets', 'Ask Shadow', 'Team', 'Assignment', 'Users and roles', 'Issues'])
+  })
+  it('engineer adds Team, Issues and System', () => {
+    expect(labels({ ...base, role: 'engineer' })).toEqual(['Home', 'Clients', 'Tickets', 'Ask Shadow', 'Team', 'Issues', 'System'])
   })
   it('engineer viewing as an accountant gets the accountant nav', () => {
     const viewing: AppUser = { ...base, role: 'senior_accountant', viewingAs: { vaId: 'va-1', name: 'P' } }
-    expect(labels(viewing)).toEqual(['Home', 'Clients', 'Tickets', 'Ask Shadow'])
+    expect(labels(viewing)).toEqual(['Home', 'Clients', 'Tickets', 'Ask Shadow', 'My issues'])
+  })
+  it('Issues and My issues both open /issues', () => {
+    expect(navForUser(base).at(-1)?.href).toBe('/issues')
+    expect(navForUser({ ...base, role: 'engineer' }).find((i) => i.label === 'Issues')?.href).toBe('/issues')
   })
 })
 

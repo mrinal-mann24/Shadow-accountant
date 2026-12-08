@@ -1,6 +1,7 @@
 // Shadow Teams bot: handles one Bot Framework activity (card clicks, commands, AI questions, install).
 // Every dependency is injected (see BotDeps) so this file has no I/O of its own and is fully unit tested.
 // The route (app/api/teams/messages) verifies the JWT first and builds the real deps.
+import { ZodError } from 'zod'
 import { isAccountantRole, type AppUser } from '@/lib/auth/types'
 import { ForbiddenError, ViewAsReadOnlyError } from '@/lib/auth/roles'
 import type { FollowUpAction, FollowUpCardData, FollowUpView } from '@/lib/followups/types'
@@ -13,7 +14,11 @@ import {
   followUpRefParts,
   formatIst,
   helpCard,
+  ISSUE_VERB,
+  issueDraftCard,
+  myIssuesCard,
   parseCardAction,
+  parseIssueDraftAction,
   parseFollowUpAction,
   parseRemindAction,
   parseSaveAction,
@@ -24,7 +29,11 @@ import {
   saveCard,
   ticketCard,
   type FollowUpHandled,
+  type IssueDraft,
 } from './cards'
+import { issueInputMessage } from '@/lib/issues/messages'
+import { isClosed, IssueRuleError, planNewIssue } from '@/lib/issues/rules'
+import { DESCRIPTION_MAX, issueKey, TITLE_MAX, type IssueRow, type IssueSource } from '@/lib/issues/types'
 import {
   cleanLongText,
   historyTurns,
@@ -84,6 +93,15 @@ export type BotFollowUps = {
   remind: (user: AppUser, id: string, date: string, time: string, now?: Date) => Promise<FollowUpView>
 }
 
+export type BotIssues = {
+  /** lib/data createIssue: any role, from the session user. Throws ViewAsReadOnlyError, ZodError or IssueRuleError. */
+  create: (user: AppUser, input: unknown, opts: { source: IssueSource; context?: unknown; now?: Date }) => Promise<IssueRow>
+  /** lib/data listIssues: already scoped to the user (all issues for Admins and Engineers). */
+  list: (user: AppUser) => Promise<IssueRow[]>
+  /** Teams cards for a new issue (lib/issues/notify). Best effort, never throws. Runs after the answer. */
+  notify: (issue: IssueRow, at: Date) => Promise<unknown>
+}
+
 export type BotDeps = {
   connector: TeamsConnector
   store: TeamsStore
@@ -95,6 +113,8 @@ export type BotDeps = {
   chat: TeamsChatStore
   /** lib/data saveClientTranscript: checks the user's access to the client again. */
   saveTranscript: (user: AppUser, input: SaveTranscriptInput) => Promise<{ id: string }>
+  /** Shadow Issues: bug / idea / question and my issues (specs/shadow-issues-v1.md). */
+  issues: BotIssues
   siteUrl: string
   tenantId: string
   now?: () => Date
@@ -127,6 +147,9 @@ export const PING_FAILED = 'Could not post the reminder to the accountant channe
 export const FOLLOW_UP_CLOSED = 'This follow-up is already closed.'
 export const FOLLOW_UP_NOT_FOUND = 'This follow-up was not found. It may have been removed.'
 export const FOLLOW_UP_NO_EXTEND = 'Only promises and document requests can be extended.'
+export const ISSUE_HOW = 'Write it after the word, for example: bug Tickets page is blank. The first line is the title; anything after it is the detail.'
+export const ISSUE_FAILED = 'Sorry, I could not send that right now. Please try again.'
+export const ISSUE_TOO_LONG = `That is too long for one issue. Keep it under ${DESCRIPTION_MAX.toLocaleString('en-IN')} characters, or raise it in Shadow.`
 
 const NOT_FOUND = 'This ticket was not found. It may have been removed.'
 /** Senior Accountants update tickets and follow-ups in Shadow; their cards carry only the Open in Shadow link. */
@@ -161,6 +184,8 @@ const handledActivities = new Map<string, number>()
 const questionTimes = new Map<string, number[]>()
 /** serviceUrl + aadObjectId (or from.id) -> Teams member. */
 const memberCache = new Map<string, { at: number; member: TeamsMember }>()
+/** Issue Sends being handled on this instance, by person and cleaned text: a second click waits for the first. */
+const issueSends = new Map<string, Promise<BotReply>>()
 
 function remember<V>(map: Map<string, V>, key: string, value: V, max: number): void {
   map.delete(key)
@@ -174,6 +199,7 @@ export function resetBotState(): void {
   questionTimes.clear()
   memberCache.clear()
   knownChats.clear()
+  issueSends.clear()
 }
 
 function nowMs(deps: BotDeps): number {
@@ -451,6 +477,7 @@ async function handleCardAction(activity: Activity, deps: BotDeps): Promise<BotR
   if (isFollowUpVerb(activity.value)) return handleFollowUpAction(activity, deps)
   if (isSaveVerb(activity.value)) return handleSaveAction(activity, deps)
   if (verbOf(activity.value) === REMIND_VERB) return handleRemindAction(activity, deps)
+  if (verbOf(activity.value) === ISSUE_VERB) return handleIssueAction(activity, deps)
   const data = parseCardAction(activity.value)
   if (!data || !refMatchesTicket(data)) return invokeBadRequest(INVALID_CARD)
 
@@ -708,6 +735,35 @@ const LINK_ESCALATIONS = /^link\s+escalations$/i
 const LINK_EMAIL = /^link\s+(\S+@\S+)$/i
 const UNLINK = /^unlink$/i
 const CHANNELS = /^channels$/i
+// "question" needs a colon ("question: ..."), so an ordinary "Question about GST for Acme?" still goes to Ask Shadow.
+const ISSUE_COMMAND = /^(?:(bug|idea)(?=$|[\s:])|(question)(?=\s*:|$))[\s:]*([\s\S]*)$/i
+const MY_ISSUES = /^my\s+issues?$/i
+const ISSUE_TYPE_OF = { bug: 'bug', idea: 'feature', question: 'question' } as const
+
+/**
+ * "bug <text>", "idea <text>" or "question: <text>" (a colon may follow any of them) as an issue draft, 'empty' for the word alone, null for anything
+ * else. The first line is the title and the rest the detail; a long single line is cut at a word for the title and
+ * kept whole as the detail. Credentials are masked before the text goes into a card.
+ */
+export function parseIssueCommand(raw: string): IssueDraft | 'empty' | null {
+  const m = ISSUE_COMMAND.exec(raw.trim())
+  if (!m) return null
+  const type = ISSUE_TYPE_OF[(m[1] ?? m[2]).toLowerCase() as keyof typeof ISSUE_TYPE_OF]
+  const lines = maskCredentials(m[3]).split('\n').map((l) => l.trim())
+  const first = lines.findIndex(Boolean)
+  if (first < 0) return 'empty'
+  const line = lines[first]
+  const rest = lines.slice(first + 1).join('\n').trim()
+  // Lengths in UTF-16 units, as the schema counts them; the cut never splits a character.
+  if (line.length <= TITLE_MAX) return { type, title: line, description: rest }
+  let cut = ''
+  for (const ch of line) {
+    if (cut.length + ch.length > TITLE_MAX - 1) break
+    cut += ch
+  }
+  const title = `${cut.slice(0, cut.lastIndexOf(' ') > 40 ? cut.lastIndexOf(' ') : cut.length).trimEnd()}…`
+  return { type, title, description: rest ? `${line}\n${rest}` : line }
+}
 
 async function handleMessage(activity: Activity, deps: BotDeps): Promise<BotReply> {
   const reply = (out: OutgoingActivity) => deps.connector.send(activity.serviceUrl, activity.conversation.id, out)
@@ -737,6 +793,32 @@ async function handleMessage(activity: Activity, deps: BotDeps): Promise<BotRepl
     await reply(plain(DIRECT_ONLY))
     return { status: 200 }
   }
+
+  // Shadow Issues: no AI, so before the question limit. Nothing is created until Send is pressed on the card.
+  const issueDraft = parseIssueCommand(cleanLongText(activity.text))
+  if (issueDraft === 'empty') {
+    await reply(plain(ISSUE_HOW))
+    return { status: 200 }
+  }
+  if (issueDraft) {
+    // Too long would only fail on Send (and can push the card past Teams' size limit): say so now instead.
+    const tooLong = issueDraft.description.length > DESCRIPTION_MAX
+    await reply(tooLong ? plain(ISSUE_TOO_LONG) : cardAttachment(issueDraftCard(issueDraft, { siteUrl: deps.siteUrl })))
+    return { status: 200 }
+  }
+  if (MY_ISSUES.test(text)) {
+    try {
+      const mine = (await deps.issues.list(user))
+        .filter((r) => r.reporter_email.trim().toLowerCase() === email.trim().toLowerCase() && !isClosed(r.status))
+        .sort((a, b) => b.number - a.number)
+      await reply(cardAttachment(myIssuesCard(mine, { siteUrl: deps.siteUrl })))
+    } catch (e) {
+      console.error('[teams-bot] my issues failed:', errorMessage(e))
+      await reply(plain(FAILED))
+    }
+    return { status: 200 }
+  }
+
   if (!allowQuestion(email, nowMs(deps))) {
     await reply(plain(TOO_MANY))
     return { status: 200 }
@@ -901,6 +983,83 @@ async function handleSaveAction(activity: Activity, deps: BotDeps): Promise<BotR
       handled: { action: 'saved', by: user.name, at, note: 'It now shows under Meetings on the client page and in Ask Shadow.' },
     }),
   )
+}
+
+function issueError(e: unknown): string {
+  if (e instanceof ViewAsReadOnlyError) return e.message
+  if (e instanceof ForbiddenError) return REFUSAL
+  if (e instanceof ZodError) return issueInputMessage(e)
+  if (e instanceof IssueRuleError) return e.message
+  console.error('[teams-bot] raise issue failed:', errorMessage(e))
+  return ISSUE_FAILED
+}
+
+/** A second Send on the same card within this window finds the issue it already raised instead of raising another. */
+export const ISSUE_RESEND_MS = 10 * 60_000
+
+// The draft comes back from the card's own data, so it is untrusted: createIssue checks it again, and the reporter is
+// whoever pressed the button (identify), never anything in the data. Only Send writes; Cancel just updates the card.
+async function handleIssueAction(activity: Activity, deps: BotDeps): Promise<BotReply> {
+  const data = parseIssueDraftAction(activity.value)
+  if (!data) return invokeBadRequest(INVALID_CARD)
+  const who = await identify(activity, deps)
+  if (who.kind === 'unknown') return invokeMessage(NOT_SET_UP)
+  if (who.kind === 'failed') return invokeMessage(LOOKUP_FAILED)
+  const { user, email } = who
+  const draft: IssueDraft = { type: data.type, title: maskCredentials(data.title), description: maskCredentials(data.description) }
+  if (data.action === 'cancel') return invokeCard(issueDraftCard(draft, { siteUrl: deps.siteUrl, handled: { action: 'cancelled' } }))
+
+  const now = (deps.now ?? (() => new Date()))()
+  const sent = (issue: IssueRow) =>
+    invokeCard(issueDraftCard(draft, { siteUrl: deps.siteUrl, handled: { action: 'sent', key: issueKey(issue.number), number: issue.number } }))
+  const input = { type: draft.type, title: draft.title, description: draft.description, area: 'teams' }
+  const opts = { source: 'teams' as const, context: { teamsConversation: activity.conversation.conversationType }, now }
+
+  // The title and detail exactly as they would be stored (same cleaning as createIssue), to recognise a repeat.
+  let planned: { title: string; description: string }
+  try {
+    planned = planNewIssue(user, input, opts)
+  } catch (e) {
+    return invokeMessage(issueError(e))
+  }
+  const mine = email.trim().toLowerCase()
+
+  // Two clicks, or a retry after a slow answer, must not raise it twice. Best effort without a unique key in the
+  // table: a click while the first is still running on this instance waits for it, and the same person, type, title
+  // and detail raised from Teams in the last few minutes is the issue already raised.
+  const sendKey = JSON.stringify([mine, draft.type, planned.title, planned.description])
+  const running = issueSends.get(sendKey)
+  if (running) return running
+  const run = (async (): Promise<BotReply> => {
+    try {
+      const again = (await deps.issues.list(user)).find(
+        (r) =>
+          r.source === 'teams' &&
+          r.type === draft.type &&
+          r.reporter_email.trim().toLowerCase() === mine &&
+          r.title === planned.title &&
+          r.description === planned.description &&
+          now.getTime() - Date.parse(r.created_at) < ISSUE_RESEND_MS,
+      )
+      if (again) return sent(again)
+    } catch (e) {
+      console.error('[teams-bot] issue resend check failed:', errorMessage(e)) // go on and raise it
+    }
+    let issue: IssueRow
+    try {
+      issue = await deps.issues.create(user, input, opts)
+    } catch (e) {
+      return invokeMessage(issueError(e))
+    }
+    later(deps, 'issue cards', () => deps.issues.notify(issue, now))
+    return sent(issue)
+  })()
+  issueSends.set(sendKey, run)
+  try {
+    return await run
+  } finally {
+    issueSends.delete(sendKey)
+  }
 }
 
 /** Removes a channel from every target. True when it was linked anywhere. */

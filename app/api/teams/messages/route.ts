@@ -1,6 +1,16 @@
 import { after } from 'next/server'
 import { askShadow } from '@/lib/agent/ask'
-import { followUpAction, reassignTicket, saveClientTranscript, setFollowUpReminder, ticketForUser, updateConversation } from '@/lib/data'
+import {
+  createIssue,
+  followUpAction,
+  listIssues,
+  reassignTicket,
+  saveClientTranscript,
+  setFollowUpReminder,
+  ticketForUser,
+  updateConversation,
+} from '@/lib/data'
+import { entriesAt, notifyIssue } from '@/lib/issues/notify'
 import { supabaseTeamsChatStore } from '@/lib/teams/chat-store'
 import { verifyBotRequest } from '@/lib/teams/auth'
 import { handleActivity } from '@/lib/teams/bot'
@@ -49,6 +59,7 @@ export async function POST(req: Request): Promise<Response> {
       followUps: { action: followUpAction, remind: setFollowUpReminder },
       chat: supabaseTeamsChatStore,
       saveTranscript: saveClientTranscript,
+      issues: { create: createIssue, list: listIssues, notify: (issue, at) => notifyIssue(issue, entriesAt(issue, at)) },
       siteUrl: siteUrl(),
       tenantId: env.tenantId,
       defer: (task) =>

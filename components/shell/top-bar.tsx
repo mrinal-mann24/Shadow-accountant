@@ -1,6 +1,7 @@
 import { LogOut, Search } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import type { AppUser } from "@/lib/auth/types";
+import { ReportIssueSheet } from "@/components/issues/report-sheet";
 import { ShadowWordmark } from "./shadow-mark";
 import { ViewAsSelector } from "./view-as-selector";
 
@@ -32,6 +33,8 @@ export function TopBar({
         </label>
       </form>
       <div className="ml-auto flex items-center gap-2">
+        {/* Viewing as is read-only, so reporting waits until the Engineer stops viewing as. */}
+        {!user.viewingAs && <ReportIssueSheet />}
         {!user.viewingAs && <ViewAsSelector options={viewAsOptions} />}
         <form action="/auth/sign-out" method="post">
           <Button type="submit" variant="ghost" size="sm" aria-label="Sign out" className="press">
