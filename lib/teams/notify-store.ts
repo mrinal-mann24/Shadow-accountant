@@ -3,6 +3,8 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import type { Database } from '@/lib/db/types'
 import { isActiveClient } from '@/lib/data/client-status'
 import { closedByMap } from '@/lib/data/conversations'
+import { billsForTickets } from '@/lib/payments/bill-reader'
+import { isUnpaidBill } from '@/lib/payments/bill-tickets'
 import type { ClosedBy } from '@/lib/data/types'
 import { isAutoTouchText } from '@/lib/touches/templates'
 import type { TicketForCard } from './types'
@@ -68,7 +70,7 @@ export type ClosedTicketCard = {
 }
 
 const TICKET_COLUMNS =
-  'id, client_id, status, opened_at, created_at, last_message_at, last_message_direction, va_id, sla_breached, title, summary, tag'
+  'id, client_id, status, opened_at, opened_by, created_at, last_message_at, last_message_direction, va_id, sla_breached, title, summary, tag'
 export const MAX_ROWS = 500
 /**
  * Team messages read per waiting ticket when looking for a human reply. At most two automatic touches go out per
@@ -187,7 +189,23 @@ export function supabaseNotifyReads(db: SupabaseClient<Database>): NotifyReads {
         .limit(MAX_ROWS)
       fail('waiting tickets', error)
       warnIfCapped('waiting tickets', data, o)
-      return toCards(data ?? [], clients)
+      // An unpaid payment bill is the client's turn even after their "ok": no "client waiting" nudge for it
+      // (specs/payment-bill-tickets.md). A failed bill read keeps the old behaviour rather than drop reminders.
+      const rows = data ?? []
+      let unpaid = new Set<string>()
+      try {
+        const bills = await billsForTickets(
+          db,
+          rows.map((r) => ({ id: r.id, openedAt: r.opened_at, openedBy: r.opened_by })),
+        )
+        unpaid = new Set([...bills].filter(([, b]) => isUnpaidBill({ bill: b })).map(([id]) => id))
+      } catch (e) {
+        console.error('[teams-notify] bill read failed, unpaid bills not filtered', e)
+      }
+      return toCards(
+        rows.filter((r) => !unpaid.has(r.id)),
+        clients,
+      )
     },
 
     async repliedTickets(tickets) {

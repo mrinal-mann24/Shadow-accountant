@@ -3,6 +3,8 @@ import 'server-only'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import type { Database, Insert, Update } from '@/lib/db/types'
 import { isActiveClient } from '@/lib/data/client-status'
+import { billsForTickets } from '@/lib/payments/bill-reader'
+import type { TicketBill } from '@/lib/payments/bill-tickets'
 
 // Every database read and write the council job makes, in one place. The job talks to this
 // interface so it can be tested with an in-memory fake.
@@ -38,6 +40,15 @@ export type StoredVerdict = { final_decision: string; final_conv_id: string | nu
 export type TicketState = StoredConversation & { status: string }
 
 export type SlaCandidate = { id: string; client_id: string; last_message_at: string }
+
+/** An open ticket opened by a Payment Automation bill (specs/payment-bill-tickets.md). */
+export type BillTicket = {
+  id: string
+  sla_breached: boolean
+  last_message_at: string
+  last_message_direction: string | null
+  bill: TicketBill
+}
 
 /** A message's direction fields, for the effective direction (lib/team), and its body to tell our automatic touches apart. */
 export type DirectionFields = { direction: string | null; sender_phone: string | null; body?: string | null }
@@ -76,6 +87,8 @@ export interface CouncilStore {
   /** The client's messages with after < message_timestamp <= until (any processing state), up to 200. */
   messagesBetween(clientId: string, after: string, until: string): Promise<DirectionFields[]>
   markSlaBreached(ids: string[]): Promise<void>
+  /** Open tickets of these clients that were opened by a Payment Automation bill, with the bill. Optional in fakes. */
+  openBillTickets?(clientIds: string[]): Promise<BillTicket[]>
 }
 
 const MESSAGE_COLUMNS =
@@ -277,6 +290,33 @@ export function supabaseCouncilStore(db: SupabaseClient<Database>): CouncilStore
       if (!ids.length) return
       const { error } = await db.from('conversations').update({ sla_breached: true }).in('id', ids)
       fail('mark sla breached', error)
+    },
+
+    async openBillTickets(clientIds) {
+      if (!clientIds.length) return []
+      const rows: { id: string; opened_at: string; opened_by: string; sla_breached: boolean; last_message_at: string; last_message_direction: string | null }[] = []
+      for (let i = 0; i < clientIds.length; i += 150) {
+        const { data, error } = await db
+          .from('conversations')
+          .select('id, opened_at, opened_by, sla_breached, last_message_at, last_message_direction')
+          .in('client_id', clientIds.slice(i, i + 150))
+          .eq('status', 'open')
+          .eq('opened_by', 'outgoing')
+          .order('id')
+          .limit(1000)
+        fail('open bill tickets', error)
+        rows.push(...(data ?? []))
+      }
+      const bills = await billsForTickets(
+        db,
+        rows.map((r) => ({ id: r.id, openedAt: r.opened_at, openedBy: r.opened_by })),
+      )
+      return rows.flatMap((r) => {
+        const bill = bills.get(r.id)
+        return bill
+          ? [{ id: r.id, sla_breached: r.sla_breached, last_message_at: r.last_message_at, last_message_direction: r.last_message_direction, bill }]
+          : []
+      })
     },
   }
 }

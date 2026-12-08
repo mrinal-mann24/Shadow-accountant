@@ -4,6 +4,7 @@
 import { isAccountantRole, type AppUser } from '@/lib/auth/types'
 import { ForbiddenError, ViewAsReadOnlyError } from '@/lib/auth/roles'
 import type { FollowUpAction, FollowUpCardData, FollowUpView } from '@/lib/followups/types'
+import { REMINDER_BLOCKS } from '@/lib/touches/reminder-check'
 import {
   cardAttachment,
   closeTicketCard,
@@ -667,7 +668,7 @@ function remindError(e: unknown): string {
   const message = e instanceof Error ? e.message : ''
   if (/already closed/i.test(message)) return FOLLOW_UP_CLOSED
   if (/not found/i.test(message)) return FOLLOW_UP_NOT_FOUND
-  if (REMIND_SAFE.test(message)) return message
+  if (REMIND_SAFE.test(message) || REMINDER_BLOCKS.includes(message)) return message
   console.error('[teams-bot] set reminder failed:', message || String(e))
   return FAILED
 }

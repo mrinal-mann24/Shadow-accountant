@@ -6,6 +6,7 @@ import { z } from 'zod'
 import { assertNotViewingAs, ForbiddenError, requireUser, ViewAsReadOnlyError } from '@/lib/auth/session'
 import { followUpAction, setFollowUpReminder } from '@/lib/data'
 import { teamReminderAt } from '@/lib/followups/dates'
+import { REMINDER_BLOCKS } from '@/lib/touches/reminder-check'
 import type { FollowUpActionState } from '@/components/accountant/follow-ups'
 
 const Input = z.object({
@@ -20,6 +21,8 @@ const KNOWN_ERRORS = new Set([
   'This follow-up is already closed.',
   'Only promises and document requests can be extended.',
   'Only document requests get client reminders.',
+  // Why Shadow could not send the reminder (not in the reminder pilot, sensitive item, 2 already sent, switched off).
+  ...REMINDER_BLOCKS,
 ])
 
 function friendlyError(e: unknown): string | null {

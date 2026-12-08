@@ -5,6 +5,8 @@ import type { AppUser } from '@/lib/auth/types'
 import { ForbiddenError } from '@/lib/auth/roles'
 import { createAdminSupabase } from '@/lib/supabase/admin'
 import type { Row, Update } from '@/lib/db/types'
+import { billsForTickets } from '@/lib/payments/bill-reader'
+import { isUnpaidBill, type TicketBill } from '@/lib/payments/bill-tickets'
 import { chunk, fetchAll } from './paginate'
 import { assertCanMutate, canAccessClient, isInvalidInput, scopedClientIds, scopeOf, type Db } from './scope'
 import type { ClosedBy, ConversationItem, ConversationPatch } from './types'
@@ -127,6 +129,32 @@ export async function withClosedBy(db: Db, items: ConversationItem[]): Promise<C
   return items.map((t) => (by.has(t.id) ? { ...t, closedBy: by.get(t.id) } : t))
 }
 
+/** Bill tickets older than this (closed) are not looked up: their label only says "Closed". */
+const BILL_LOOKBACK_MS = 60 * 86_400_000
+
+/**
+ * Sets `bill` on tickets opened by a Payment Automation bill (specs/payment-bill-tickets.md). While the bill is
+ * unpaid it is the client's turn, so the stored SLA flag is not shown. A failed read only drops the bill (the ticket
+ * shows as before), never the page.
+ */
+export async function withBills(db: Db, items: ConversationItem[], now: Date = new Date()): Promise<ConversationItem[]> {
+  const since = now.getTime() - BILL_LOOKBACK_MS
+  const refs = items.filter((t) => t.status === 'open' || (t.closedAt && Date.parse(t.closedAt) >= since))
+  let bills: Map<string, TicketBill>
+  try {
+    bills = await billsForTickets(db, refs)
+  } catch (e) {
+    console.error('withBills: could not read bills', e)
+    return items
+  }
+  if (!bills.size) return items
+  return items.map((t) => {
+    const bill = bills.get(t.id)
+    if (!bill) return t
+    return { ...t, bill, ...(isUnpaidBill({ bill }) ? { slaBreached: false } : {}) }
+  })
+}
+
 async function clientNames(db: Db, ids: string[]): Promise<Map<string, string>> {
   const out = new Map<string, string>()
   for (const part of chunk([...new Set(ids)])) {
@@ -170,10 +198,11 @@ export async function listConversations(
     db,
     rows.map((r) => r.client_id),
   )
-  return withClosedBy(
+  const items = await withClosedBy(
     db,
     rows.map((r) => toConversationItem(r, names.get(r.client_id) ?? null)),
   )
+  return withBills(db, items)
 }
 
 export const conversationPatchSchema = z

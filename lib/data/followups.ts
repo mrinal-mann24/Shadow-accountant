@@ -6,6 +6,10 @@ import { FOLLOW_UP_COLS, toFollowUpRow, viewsForRows } from '@/lib/followups/sto
 import type { FollowUpAction, FollowUpRow, FollowUpView } from '@/lib/followups/types'
 import { createAdminSupabase } from '@/lib/supabase/admin'
 import type { Database } from '@/lib/db/types'
+import { parseEnabled } from '@/lib/touches/ledger'
+import { NUDGES_LEDGER_KEY, parseNudgeLedger } from '@/lib/touches/nudge-ledger'
+import { nudgesMode, reminderBlock } from '@/lib/touches/reminder-check'
+import { TOUCHES_ENABLED_KEY } from '@/lib/touches/types'
 import { chunk, fetchAll } from './paginate'
 import { assertCanMutate, canAccessClient, isInvalidInput, scopedClientIds, scopeOf } from './scope'
 
@@ -162,14 +166,49 @@ export async function followUpAction(
   return view
 }
 
+type Db = ReturnType<typeof createAdminSupabase>
+
+/**
+ * Why Shadow cannot send a client reminder for this document (reminder-check.ts), or null when it can. Reads settings
+ * touches_enabled and nudges_sent, the same switches the nudges job reads.
+ */
+async function reminderBlockFor(db: Db, i: { clientId: string; followUpId: string; item: string }): Promise<string | null> {
+  const { data, error } = await db.from('settings').select('key, value').in('key', [TOUCHES_ENABLED_KEY, NUDGES_LEDGER_KEY])
+  if (error) throw new Error(`reminder settings: ${error.message}`)
+  const value = (key: string) => ((data ?? []) as { key: string; value: string | null }[]).find((r) => r.key === key)?.value ?? null
+  return reminderBlock({
+    ...i,
+    enabled: parseEnabled(value(TOUCHES_ENABLED_KEY)),
+    ledger: parseNudgeLedger(value(NUDGES_LEDGER_KEY)).ledger,
+    mode: nudgesMode(),
+  })
+}
+
+/**
+ * For Ask Shadow's proposeReminder: one open follow-up of a client in the user's scope, with `blocked` set to why
+ * Shadow cannot remind the client about it (null when it can, and for anything that is not a document request).
+ * Null when the follow-up is not open or not in scope.
+ */
+export async function followUpReminderInfo(
+  user: AppUser,
+  clientId: string,
+  id: string,
+): Promise<{ kind: string; item: string; blocked: string | null } | null> {
+  const f = (await listFollowUps(user, clientId, { status: 'open', limit: 500 })).find((x) => x.id === id)
+  if (!f) return null
+  const blocked = f.kind === 'document' ? await reminderBlockFor(createAdminSupabase(), { clientId, followUpId: f.id, item: f.item }) : null
+  return { kind: f.kind, item: f.item, blocked }
+}
+
 /**
  * "Remind client on": the team sets when Shadow reminds the client about one open (or missed) document request.
  * Same roles and scope as followUpAction. `dateYmd` and `hm` are IST and checked by teamReminderAt (a weekday, office
  * hours, future, within 30 days). The time becomes the item's due_at, so the reminder job (lib/touches/nudge-plan)
  * waits for it and the team's own chase cards start then too. Clears the alert state like Extend. The two-reminder
  * limit per item still applies: reminders already sent are not reset.
- * Throws the same errors as followUpAction, Error('Only document requests get client reminders.') or
- * Error(<teamReminderAt message>).
+ * Throws the same errors as followUpAction, Error('Only document requests get client reminders.'),
+ * Error(<teamReminderAt message>) or Error(<reminderBlock message>) when Shadow could not send the reminder (switched
+ * off, client not in the reminder pilot, a sensitive item, or 2 reminders already sent).
  */
 export async function setFollowUpReminder(
   user: AppUser,
@@ -191,6 +230,8 @@ export async function setFollowUpReminder(
   if (!scopeOf(user).all && !(await canAccessClient(db, user, row.client_id))) throw new ForbiddenError()
   if (CLOSED.includes(row.status)) throw new Error('This follow-up is already closed.')
   if (row.kind !== 'document') throw new Error('Only document requests get client reminders.')
+  const blocked = await reminderBlockFor(db, { clientId: row.client_id, followUpId: row.id, item: row.item })
+  if (blocked) throw new Error(blocked)
 
   const patch: Database['public']['Tables']['follow_ups']['Update'] = {
     due_at: when.at,

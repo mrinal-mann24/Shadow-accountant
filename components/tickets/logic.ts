@@ -5,6 +5,7 @@ import { DEFAULT_TIMEZONE, ticketWaitMinutes } from '@/components/accountant/log
 import { TAGS, type Tag } from '@/lib/council/types'
 import type { ConversationItem, MessageItem } from '@/lib/data/types'
 import { waitingSide, type WaitingSide } from '@/lib/data/waiting-side'
+import { isUnpaidBill } from '@/lib/payments/bill-tickets'
 
 // ---------------------------------------------------------------- Ticket types strip
 
@@ -125,8 +126,23 @@ export const URGENCY_LABELS: Record<TicketUrgency, string> = {
   closed: 'Closed',
 }
 
-/** "Closed automatically" (the ticket council), "Closed by the team" (a person), or "Closed" when unknown. */
-export function ticketClosedLabel(t: Pick<ConversationItem, 'closedBy'>): string {
+/**
+ * The chip on a payment bill ticket: "Payment pending, QT-000628" while unpaid, "Paid 5 Dec" once paid. null for
+ * other tickets.
+ */
+export function billChip(t: Pick<ConversationItem, 'bill'>): { tone: 'pending' | 'paid'; label: string } | null {
+  if (!t.bill) return null
+  if (!t.bill.paidAt) return { tone: 'pending', label: t.bill.quote ? `Payment pending, ${t.bill.quote}` : 'Payment pending' }
+  const on = new Date(t.bill.paidAt).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', timeZone: DEFAULT_TIMEZONE })
+  return { tone: 'paid', label: `Paid ${on}` }
+}
+
+/**
+ * "Closed, payment received" (a paid bill ticket), "Closed automatically" (the ticket council), "Closed by the team"
+ * (a person), or "Closed" when unknown.
+ */
+export function ticketClosedLabel(t: Pick<ConversationItem, 'closedBy' | 'bill'>): string {
+  if (t.bill?.paidAt) return 'Closed, payment received'
   if (t.closedBy === 'ai') return 'Closed automatically'
   if (t.closedBy === 'person') return 'Closed by the team'
   return 'Closed'
@@ -153,8 +169,9 @@ export function findPlaceholders(text: string): string[] {
  * Show the Suggested reply box: an open ticket where the client is waiting on us (their message is the latest). The
  * client being a pilot client with a style guide is checked on the server.
  */
-export function wantsSuggestedReply(t: Pick<ConversationItem, 'status' | 'lastMessageDirection'>): boolean {
-  return t.status === 'open' && t.lastMessageDirection === 'incoming'
+export function wantsSuggestedReply(t: Pick<ConversationItem, 'status' | 'lastMessageDirection' | 'bill'>): boolean {
+  // An unpaid bill after the client's "ok" needs payment, not a reply from us.
+  return t.status === 'open' && t.lastMessageDirection === 'incoming' && !isUnpaidBill(t)
 }
 
 /** Title for a ticket, falling back to the start of the summary. */

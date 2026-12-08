@@ -1,6 +1,7 @@
 // Pure helpers for the Senior Accountant screens. Client-safe (types only from lib/data).
 import { BUCKETS } from '@/lib/buckets'
 import type { ClientListItem, ConversationItem, DocumentItem } from '@/lib/data/types'
+import { isUnpaidBill } from '@/lib/payments/bill-tickets'
 
 export const DEFAULT_TIMEZONE = 'Asia/Kolkata'
 
@@ -51,6 +52,8 @@ export function groupClientsByBucket(clients: ClientListItem[], buckets: Map<str
 /** Minutes the client has been waiting on an open ticket (last message incoming), else null. */
 export function ticketWaitMinutes(t: ConversationItem, now: Date): number | null {
   if (t.status !== 'open' || t.lastMessageDirection !== 'incoming') return null
+  // An unpaid payment bill is the client's turn, so the client is not waiting on us.
+  if (isUnpaidBill(t)) return null
   const at = Date.parse(t.lastMessageAt)
   if (Number.isNaN(at)) return null
   return Math.max(0, Math.round((now.getTime() - at) / 60_000))

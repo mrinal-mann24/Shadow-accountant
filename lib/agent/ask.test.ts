@@ -371,6 +371,35 @@ describe('askShadowWith', () => {
     expect(instructions).not.toContain('Today (India time)')
   })
 
+  it('proposeReminder makes no card when Shadow could not send the reminder, and says why', async () => {
+    const why = 'Shadow does not send WhatsApp reminders to this client yet. Please remind the client yourself.'
+    const deps: AskDeps = {
+      ...testDeps('ok'),
+      followUpForUser: async () => ({ kind: 'document', item: 'November month data', blocked: why }),
+      tools: (ctx) => {
+        ctx.registry.add({ kind: 'client', id: 'f1', clientId: 'c1', at: null, label: 'Follow-up: November month data' })
+        return {}
+      },
+      generate: async (o) => {
+        const out = await (o.tools.proposeReminder as { execute: (i: unknown, x: unknown) => Promise<unknown> }).execute(
+          { followUp: 1, date: '2026-11-19', time: '09:30' },
+          { toolCallId: 't1', messages: [] },
+        )
+        return { text: JSON.stringify(out) }
+      },
+    }
+    const r = await askShadowWith(deps, asha, 'remind Alpha about November month data on Thursday at 9:30am', { teams: true })
+    expect(r.reminders).toBeUndefined()
+    expect(r.text).toContain(why)
+    expect(r.text).toContain('No card was made.')
+  })
+
+  it('the Teams rule never lets the bot call a reminder set before the click', () => {
+    expect(TEAMS_CHAT_RULE).toContain('Call proposeReminder before you say anything about the reminder')
+    expect(TEAMS_CHAT_RULE).toContain('never say a reminder is set, scheduled, done or saved')
+    expect(TEAMS_CHAT_RULE).toContain('If proposeReminder returns an error, no card is shown')
+  })
+
   it('proposeReminder stops at the cap, and a failed lookup gives a safe error', async () => {
     const ids = ['f1', 'f2', 'f3', 'f4']
     const run = async (followUpForUser: AskDeps['followUpForUser'], calls: number[]) => {

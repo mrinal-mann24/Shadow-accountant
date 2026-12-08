@@ -1,6 +1,7 @@
 // Item types returned by lib/data. Plain JSON (timestamps are ISO strings), so they can be passed from
 // server components to client components. Safe to import anywhere (types only).
 
+import type { TicketBill } from '@/lib/payments/bill-tickets'
 import type { Direction } from '@/lib/team/phone'
 import type { CouncilUsage } from './usage'
 
@@ -95,6 +96,8 @@ export type ConversationItem = {
   messageCount: number
   /** Closed tickets only: 'ai' when the ticket council closed it, 'person' when someone did. Unset when unknown. */
   closedBy?: ClosedBy
+  /** Set when the ticket was opened by a Payment Automation bill (specs/payment-bill-tickets.md). */
+  bill?: TicketBill
 }
 
 export type ClosedBy = 'ai' | 'person'

@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from 'vitest'
 import type { AppUser } from '@/lib/auth/types'
 import { ForbiddenError, ViewAsReadOnlyError } from '@/lib/auth/roles'
 import { followUpRef, type FollowUpAction, type FollowUpView } from '@/lib/followups/types'
+import { REMINDER_BLOCKS } from '@/lib/touches/reminder-check'
 import {
   AI_FAILED,
   ALREADY_CLOSED,
@@ -1507,6 +1508,8 @@ describe('setting a client reminder by typing', () => {
       [new Error('Pick a time in the future.'), 'Pick a time in the future.'],
       [new Error('Client reminders go out Monday to Friday only.'), 'Client reminders go out Monday to Friday only.'],
       [new Error('Only document requests get client reminders.'), 'Only document requests get client reminders.'],
+      // Shadow could not send it: the reason is shown as it is, never "Reminder set".
+      ...REMINDER_BLOCKS.map((m): [Error, string] => [new Error(m), m]),
     ]
     for (const [e, text] of cases) {
       const s = setup()

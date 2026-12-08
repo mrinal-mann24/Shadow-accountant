@@ -222,8 +222,10 @@ export async function runCouncilJob(
 
   // 3. Vote. Dry run without `vote`: list the candidates only (no model calls, no cost).
   if (!callModels) {
-    const sla = await markSlaBreaches(store, clientIds, false, now(), team, result)
+    const bills = await settleBillTickets(store, clientIds, false, now(), result)
+    const sla = await markSlaBreaches(store, clientIds, false, now(), team, result, new Set(bills.unpaid))
     result.details = {
+      bills,
       clients: clients.length,
       outcomes,
       skipped,
@@ -312,9 +314,11 @@ export async function runCouncilJob(
     }
   }
 
-  // 4. SLA marking always runs: the time budget above leaves room for it.
-  const sla = await markSlaBreaches(store, clientIds, o.write, now(), team, result)
+  // 4. Payment bill tickets, then SLA marking. Both always run: the time budget above leaves room for them.
+  const bills = await settleBillTickets(store, clientIds, o.write, now(), result)
+  const sla = await markSlaBreaches(store, clientIds, o.write, now(), team, result, new Set(bills.unpaid))
   result.details = {
+    bills,
     clients: clients.length,
     since: o.since ?? null,
     outcomes,
@@ -467,6 +471,55 @@ export async function finishStoredVerdict(
   await store.markMessage(m.message_id, convId, at)
 }
 
+export type BillStep = { closedPaid: string[]; unpaid: string[]; slaCleared: string[]; paidButClientWrote: string[] }
+
+/**
+ * Payment bill tickets (specs/payment-bill-tickets.md). A bill ticket whose bill renewal_jobs now shows paid is closed
+ * at the payment time. An unpaid one is the client's turn, so its SLA flag is cleared and it is left out of SLA
+ * marking (the returned `unpaid` ids). Writes only when `write`. Idempotent: closed tickets are no longer listed.
+ * A failure is reported and skips the step; the rest of the run goes on.
+ */
+async function settleBillTickets(
+  store: CouncilStore,
+  clientIds: string[],
+  write: boolean,
+  now: Date,
+  result: JobResult,
+): Promise<BillStep> {
+  const step: BillStep = { closedPaid: [], unpaid: [], slaCleared: [], paidButClientWrote: [] }
+  if (!store.openBillTickets) return step
+  try {
+    const tickets = await store.openBillTickets(clientIds)
+    for (const t of tickets) {
+      const paidAt = t.bill.paidAt
+      // Paid, but the client wrote after paying (a new question, or the ticket was continued): leave it to the team.
+      if (paidAt && t.last_message_direction === 'incoming' && Date.parse(t.last_message_at) > Date.parse(paidAt)) {
+        step.paidButClientWrote.push(t.id)
+        continue
+      }
+      if (paidAt) {
+        step.closedPaid.push(t.id)
+        if (write) {
+          await store.updateConversation(t.id, { status: 'closed', closed_at: paidAt, updated_at: now.toISOString() })
+          result.written++
+        }
+      } else {
+        step.unpaid.push(t.id)
+        if (t.sla_breached) {
+          step.slaCleared.push(t.id)
+          if (write) {
+            await store.updateConversation(t.id, { sla_breached: false, updated_at: now.toISOString() })
+            result.written++
+          }
+        }
+      }
+    }
+  } catch (e) {
+    result.errors.push(`bills: ${errorText(e)}`)
+  }
+  return step
+}
+
 /**
  * Open tickets whose last attached message is incoming and older than sla_minutes are flagged, unless the
  * team replied in the client's chat within sla_minutes of that message. The reply check reads client_messages
@@ -481,12 +534,14 @@ async function markSlaBreaches(
   now: Date,
   team: Set<string>,
   result: JobResult,
+  skip: ReadonlySet<string> = new Set(),
 ): Promise<{ slaMinutes: number; breached: string[]; answeredInTime: string[] }> {
   try {
     const slaMinutes = (await store.slaMinutes()) ?? DEFAULT_SLA_MINUTES
     // Clock time, 24x7 (accountants work any time): late once sla_minutes pass with no team reply.
     const before = new Date(now.getTime() - slaMinutes * 60_000).toISOString()
-    const candidates = await store.slaCandidates(clientIds, before)
+    // Unpaid bill tickets are the client's turn: never late on our side.
+    const candidates = (await store.slaCandidates(clientIds, before)).filter((c) => !skip.has(c.id))
     const breached: string[] = []
     const answeredInTime: string[] = []
     for (let i = 0; i < candidates.length; i += 10) {

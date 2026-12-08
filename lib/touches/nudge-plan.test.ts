@@ -3,6 +3,7 @@ import {
   emptyNudgeLedger,
   isReceiptAck,
   isSensitiveItem,
+  isTeamSetTime,
   itemWords,
   MAX_ITEMS_PER_NUDGE,
   mentionsItem,
@@ -303,6 +304,24 @@ describe('agreed date (client ETA, team note after a call, Extend)', () => {
     const p = plan({ items: [set], messages: [etaReply], now: ist('2026-12-10', '11:00') })
     expect(p.planned).toHaveLength(1)
     expect(p.planned[0].since).toBe(isoIst('2026-12-10', '11:00'))
+  })
+
+  it('a team-set time sends even for an ask from before nudges started; a client ETA on such an ask does not', () => {
+    // Like Down The Rabbit Hole, 8 Dec: asked 1 Dec, reminders started for the client on 3 Dec.
+    const startAt = isoIst('2026-12-03', '17:20')
+    const old = item('a', isoIst('2026-12-01', '15:48'))
+    expect(isTeamSetTime(ist('2026-12-10', '09:30'))).toBe(true)
+    expect(isTeamSetTime(ist('2026-12-10', '19:00'))).toBe(false)
+    expect(isTeamSetTime(-Infinity)).toBe(false)
+
+    const set = { ...old, holdUntil: isoIst('2026-12-10', '09:30') }
+    expect(reasons(plan({ items: [set], startAt, now: ist('2026-12-10', '09:25') })).a).toBe('waiting for the agreed date')
+    const p = plan({ items: [set], startAt, now: ist('2026-12-10', '09:30') })
+    expect(p.planned[0].items).toEqual([{ followUpId: 'a', item: old.item, n: 1 }])
+
+    const eta = { ...old, holdUntil: isoIst('2026-12-10', '19:00') }
+    expect(reasons(plan({ items: [eta], startAt, now: ist('2026-12-10', '09:30') })).a).toBe('asked before nudges started')
+    expect(reasons(plan({ items: [old], startAt, now: ist('2026-12-10', '09:30') })).a).toBe('asked before nudges started')
   })
 
   it('continues the count: a reminder sent before the date makes the ETA-day one the second', () => {

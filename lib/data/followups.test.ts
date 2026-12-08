@@ -7,8 +7,9 @@ import { createFakeSupabase, type FakeTables } from './testing/fake-supabase'
 const state = vi.hoisted(() => ({ db: null as unknown }))
 vi.mock('@/lib/supabase/admin', () => ({ createAdminSupabase: () => state.db }))
 
-import { followUpAction, listDueFollowUps, listFollowUps } from './index'
+import { followUpAction, followUpReminderInfo, listDueFollowUps, listFollowUps, setFollowUpReminder } from './index'
 import { isHistoryItem } from './followups'
+import { CLIENT_NOT_ON_REMINDERS, REMINDERS_OFF, REMINDERS_USED_UP, SENSITIVE_NO_REMINDER } from '@/lib/touches/reminder-check'
 
 const asha: AppUser = { id: 'u1', email: 'asha@example.com', name: 'Asha', role: 'senior_accountant', vaId: 'va1' }
 const admin: AppUser = { id: 'u2', email: 'admin@example.com', name: 'Admin', role: 'admin', vaId: null }
@@ -261,5 +262,82 @@ describe('followUpAction', () => {
     const viewing = applyViewAs(engineer, { va_id: 'va1', va_name: 'Asha', email: 'asha@example.com' })
     await expect(followUpAction(viewing, 'a-late', 'done', NOW)).rejects.toBeInstanceOf(ViewAsReadOnlyError)
     expect(updates()).toHaveLength(0)
+  })
+})
+
+describe('setFollowUpReminder and followUpReminderInfo (Shadow must be able to send it)', () => {
+  // A client in the reminder pilot needs a uuid id (settings touches_enabled only accepts uuids).
+  const PILOT = '11111111-1111-4111-8111-111111111111'
+  const sent = (n: number, at: string) => ({ at, n, mode: 'live', status: 'sent', text: 'Hi, reminder for the bank statement. Please share.' })
+  const settings = (o: { pilot?: boolean; nudges?: number } = {}) => [
+    {
+      key: 'touches_enabled',
+      value: JSON.stringify({
+        clientIds: o.pilot === false ? [] : [PILOT],
+        enabledAt: '2026-11-01T00:00:00Z',
+        nudgesFrom: '2026-11-15T00:00:00Z',
+      }),
+    },
+    {
+      key: 'nudges_sent',
+      value: JSON.stringify({
+        version: 1,
+        items: o.nudges
+          ? { 'p-doc': { clientId: PILOT, nudges: Array.from({ length: o.nudges }, (_, k) => sent(k + 1, `2026-11-1${k + 5}T04:00:00.000Z`)) } }
+          : {},
+      }),
+    },
+  ]
+  const seed = (o: { pilot?: boolean; nudges?: number } = {}) => {
+    const t = fixtures()
+    t.clients.push({ client_id: PILOT, client_name: 'Pilot Co', va_id: 'va1' })
+    t.follow_ups.push(
+      // Asked on 10 Nov, before reminders started for this client (15 Nov): a team-set time still sends.
+      fu('p-doc', { client_id: PILOT, kind: 'document', item: 'Bank statement for October', due_at: '2026-11-19T13:30:00.000Z', created_at: '2026-11-10T06:00:00.000Z', reminder_count: 1, escalated_at: '2026-11-17T06:00:00.000Z' }),
+      fu('p-fee', { client_id: PILOT, kind: 'document', item: 'Fee payment proof', created_at: '2026-11-16T06:00:00.000Z' }),
+      fu('p-promise', { client_id: PILOT, kind: 'promise', item: 'Call back about GST' }),
+    )
+    t.settings = settings(o)
+    fake = createFakeSupabase(t)
+    state.db = fake.client
+  }
+
+  beforeEach(() => {
+    vi.stubEnv('NUDGES_MODE', 'live')
+    return () => vi.unstubAllEnvs()
+  })
+
+  it('sets the time and clears the alert state when Shadow can send it', async () => {
+    seed()
+    const view = await setFollowUpReminder(asha, 'p-doc', '2026-11-19', '11:00', NOW)
+    expect(view.dueAt).toBe('2026-11-19T05:30:00.000Z')
+    expect(row('p-doc')).toMatchObject({ due_at: '2026-11-19T05:30:00.000Z', status: 'open', reminder_count: 0, escalated_at: null })
+  })
+
+  it('refuses, with the reason and no write, when Shadow would not send it', async () => {
+    seed({ pilot: false })
+    await expect(setFollowUpReminder(asha, 'p-doc', '2026-11-19', '11:00', NOW)).rejects.toThrow(CLIENT_NOT_ON_REMINDERS)
+    await expect(setFollowUpReminder(asha, 'a-new', '2026-11-19', '11:00', NOW)).rejects.toThrow(CLIENT_NOT_ON_REMINDERS)
+
+    seed()
+    await expect(setFollowUpReminder(asha, 'p-fee', '2026-11-19', '11:00', NOW)).rejects.toThrow(SENSITIVE_NO_REMINDER)
+
+    seed({ nudges: 2 })
+    await expect(setFollowUpReminder(asha, 'p-doc', '2026-11-19', '11:00', NOW)).rejects.toThrow(REMINDERS_USED_UP)
+
+    seed()
+    vi.stubEnv('NUDGES_MODE', 'off')
+    await expect(setFollowUpReminder(asha, 'p-doc', '2026-11-19', '11:00', NOW)).rejects.toThrow(REMINDERS_OFF)
+    expect(updates()).toHaveLength(0)
+  })
+
+  it('followUpReminderInfo tells the bot whether Shadow can remind, scoped to the user', async () => {
+    seed({ nudges: 1 })
+    expect(await followUpReminderInfo(asha, PILOT, 'p-doc')).toEqual({ kind: 'document', item: 'Bank statement for October', blocked: null })
+    expect(await followUpReminderInfo(asha, PILOT, 'p-fee')).toMatchObject({ blocked: SENSITIVE_NO_REMINDER })
+    expect(await followUpReminderInfo(asha, PILOT, 'p-promise')).toMatchObject({ kind: 'promise', blocked: null })
+    expect(await followUpReminderInfo(asha, 'c1', 'a-new')).toMatchObject({ blocked: CLIENT_NOT_ON_REMINDERS })
+    expect(await followUpReminderInfo(asha, 'c2', 'b-due')).toBeNull() // another accountant's client
+    expect(await followUpReminderInfo(asha, PILOT, 'nope')).toBeNull()
   })
 })

@@ -13,6 +13,7 @@ import { phraseItems, type ModelPhraser } from './nudge-phrase'
 import { MAX_NUDGES_PER_ITEM, mentionsItem, planNudges, type NudgeItem, type NudgeLedger, type NudgeSkip, type PlannedNudge } from './nudge-plan'
 import { supabaseNudgeStore, type NudgeStore, type StoredNudgeLedger } from './nudge-store'
 import { GENERIC_PHRASE, nudgeText } from './nudge-text'
+import { nudgesMode } from './reminder-check'
 import { periskopeSender, sendPhoneFromEnv, teamsShadowSender, type TouchSender } from './sender'
 import { supabaseTouchesStore, type TouchClient, type TouchesStore } from './store'
 import { MAX_SENDS_PER_RUN, type TouchMessage, type TouchMode } from './types'
@@ -31,11 +32,8 @@ export const CLAIM_BUDGET_MS = 40_000
 export const NUDGE_READ_WINDOW_MS = 14 * 24 * 60 * 60_000
 const RECORD_ATTEMPTS = 3
 
-/** NUDGES_MODE, read at call time. Only 'shadow' and 'live' count; anything else (or unset) is 'off'. */
-export function nudgesMode(value: string | undefined = process.env.NUDGES_MODE): TouchMode {
-  const v = value?.trim().toLowerCase()
-  return v === 'shadow' || v === 'live' ? v : 'off'
-}
+// NUDGES_MODE lives in reminder-check.ts, so the "can Shadow remind?" check reads the same switch as this job.
+export { nudgesMode }
 
 /** The Teams note in shadow mode: the reminder the client would get. */
 export function nudgeShadowNote(clientName: string, n: number, text: string): string {

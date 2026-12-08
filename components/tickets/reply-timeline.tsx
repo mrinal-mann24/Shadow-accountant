@@ -10,8 +10,9 @@ import { formatDateTime, formatMinutes } from '@/components/accountant/logic'
 import { TicketActions } from '@/components/accountant/ticket-actions'
 import { SlaBadge, StatusBadge, TagBadge } from '@/components/accountant/ui'
 import type { ReplyContext } from '@/lib/data/reply-context'
+import { isUnpaidBill } from '@/lib/payments/bill-tickets'
 import { cn } from '@/lib/utils'
-import { buildTimeline, firstReply, ticketClosedLabel, ticketTitle, type TimelineEvent } from './logic'
+import { billChip, buildTimeline, firstReply, ticketClosedLabel, ticketTitle, type TimelineEvent } from './logic'
 import { SuggestedReply } from './suggested-reply'
 import { SideBadge } from './ticket-row-parts'
 
@@ -80,6 +81,7 @@ export function ReplyTimeline({
   const title = ticketTitle(t)
   const events = buildTimeline(ctx.ticketMessages)
   const reply = firstReply(ctx.ticketMessages)
+  const bill = billChip(t)
   const shown = ctx.ticketMessages.length
   const clientName = ctx.clientName ?? t.clientName ?? 'Unknown client'
 
@@ -103,7 +105,17 @@ export function ReplyTimeline({
               First reply in {formatMinutes(reply.minutes)}
             </span>
           )}
-          {reply.kind === 'waiting' && t.status === 'open' && (
+          {bill && (
+            <span
+              className={cn(
+                'rounded-md px-2 py-0.5 text-xs font-medium',
+                bill.tone === 'paid' ? 'bg-success-soft text-success' : 'bg-warning-soft text-warning',
+              )}
+            >
+              {bill.label}
+            </span>
+          )}
+          {reply.kind === 'waiting' && t.status === 'open' && !isUnpaidBill(t) && (
             <span className="rounded-md bg-destructive-soft px-2 py-0.5 text-xs font-medium text-destructive">
               No reply yet, waiting {formatMinutes((now.getTime() - Date.parse(reply.since)) / 60_000)}
             </span>

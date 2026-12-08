@@ -107,6 +107,11 @@ export function reminderTime(holdMs: number): number {
   return minOfDay === DAY_ONLY_MIN ? holdMs - (DAY_ONLY_MIN - OFFICE_OPEN_MIN) * 60_000 : holdMs
 }
 
+/** True when an agreed date carries a time the team picked ("Remind client on", Set reminder in Teams), not a day only. */
+export function isTeamSetTime(holdMs: number): boolean {
+  return Number.isFinite(holdMs) && reminderTime(holdMs) === holdMs
+}
+
 /** YYYY-MM-DD of an instant in IST. */
 export function istDay(ms: number): string {
   return new Date(ms + IST_OFFSET_MS).toISOString().slice(0, 10)
@@ -169,7 +174,8 @@ export function isReceiptAck(body: string | null | undefined): boolean {
 
 // ---------------------------------------------------------------- plan
 
-function attempts(ledger: NudgeLedger, followUpId: string): SentNudge[] {
+/** The nudges already recorded for an item (claimed, sent, trial or failed), oldest first. */
+export function attempts(ledger: NudgeLedger, followUpId: string): SentNudge[] {
   const nudges = ledger.items[followUpId]?.nudges ?? []
   return [...nudges].filter((x) => !Number.isNaN(time(x.at))).sort((a, b) => time(a.at) - time(b.at))
 }
@@ -232,15 +238,17 @@ export function planNudges(i: NudgePlanInput): NudgePlan {
         skipped.push({ followUpId: it.followUpId, reason: 'team confirmed received' })
         continue
       }
-      if (askedMs < startMs) {
+      const holdMs = it.holdUntil ? time(it.holdUntil) : -Infinity
+      const hold = Number.isNaN(holdMs) ? -Infinity : holdMs
+      // A time the team picked is an explicit request to remind, so it is honoured even for an ask from before nudges
+      // started for this client. A client ETA or Extend on such an old ask still never starts a chase.
+      if (askedMs < startMs && !isTeamSetTime(hold)) {
         skipped.push({ followUpId: it.followUpId, reason: 'asked before nudges started' })
         continue
       }
       // An agreed date (client ETA, team note after a call, Extend, a team-set time): nothing before its reminder time.
       const sent = attempts(i.ledger, it.followUpId)
       const lastNudgeMs = sent.length ? time(sent[sent.length - 1].at) : -Infinity
-      const holdMs = it.holdUntil ? time(it.holdUntil) : -Infinity
-      const hold = Number.isNaN(holdMs) ? -Infinity : holdMs
       let remindAt = hold === -Infinity ? -Infinity : reminderTime(hold)
       // "Will send today": the date was agreed on the day itself, so the morning reminder would land before or just
       // after the promise. Wait for the end of that day instead (then the next office morning).

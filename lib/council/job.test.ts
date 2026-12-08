@@ -653,3 +653,50 @@ describe('automatic touches (specs/touches-v1.md)', () => {
     expect(writes.slaMarked).toEqual(['touched'])
   })
 })
+
+describe('payment bill tickets (specs/payment-bill-tickets.md)', () => {
+  const last = { last_message_at: '2026-11-14T10:00:00Z', last_message_direction: 'incoming' }
+  const unpaid = { id: 'bill-unpaid', sla_breached: true, ...last, bill: { period: '2026-11-01', quote: 'QT-000900', paidAt: null } }
+  const paid = { id: 'bill-paid', sla_breached: false, ...last, bill: { period: '2026-11-01', quote: 'QT-000901', paidAt: '2026-11-15T06:00:00Z' } }
+  // Paid on 15 Nov, then the client asked something on 16 Nov: the team must see it, so it is not closed.
+  const wroteAfter = {
+    id: 'bill-paid-then-question', sla_breached: false, last_message_at: '2026-11-16T09:00:00Z', last_message_direction: 'incoming',
+    bill: { period: '2026-11-01', quote: 'QT-000902', paidAt: '2026-11-15T06:00:00Z' },
+  }
+  const setup = () => {
+    const f = fakeStore({ messages: [], sla: [sla('bill-unpaid'), sla('work-ticket')] })
+    f.store.openBillTickets = async () => [unpaid, paid, wroteAfter]
+    return f
+  }
+
+  it('write: closes the paid bill at the payment time, clears the SLA flag on the unpaid one, never marks it late', async () => {
+    const { store, writes } = setup()
+    const r = await runCouncilJob({ write: true, limit: 5 }, deps(store, voter(vote('no_action'), vote('no_action'))))
+    expect(writes.updated).toEqual([
+      ['bill-unpaid', { sla_breached: false, updated_at: NOW.toISOString() }],
+      ['bill-paid', { status: 'closed', closed_at: '2026-11-15T06:00:00Z', updated_at: NOW.toISOString() }],
+    ])
+    expect(writes.slaMarked).toEqual(['work-ticket'])
+    expect(r.details).toMatchObject({
+      bills: { closedPaid: ['bill-paid'], unpaid: ['bill-unpaid'], slaCleared: ['bill-unpaid'], paidButClientWrote: ['bill-paid-then-question'] },
+    })
+  })
+
+  it('dry run: reports the same and writes nothing', async () => {
+    const { store, writes } = setup()
+    const r = await runCouncilJob({ write: false, limit: 5 }, deps(store, voter(vote('no_action'), vote('no_action'))))
+    expect(writes.updated).toEqual([])
+    expect(writes.slaMarked).toEqual([])
+    expect(r.details).toMatchObject({ bills: { closedPaid: ['bill-paid'], unpaid: ['bill-unpaid'] } })
+  })
+
+  it('a failed bill read is reported and the SLA step still runs', async () => {
+    const { store, writes } = setup()
+    store.openBillTickets = async () => {
+      throw new Error('renewal_jobs timed out')
+    }
+    const r = await runCouncilJob({ write: true, limit: 5 }, deps(store, voter(vote('no_action'), vote('no_action'))))
+    expect(r.errors).toContain('bills: renewal_jobs timed out')
+    expect(writes.slaMarked).toEqual(['bill-unpaid', 'work-ticket'])
+  })
+})
