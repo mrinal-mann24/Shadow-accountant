@@ -1,7 +1,7 @@
 import 'server-only'
 import type { AppUser } from '@/lib/auth/types'
 import { ForbiddenError } from '@/lib/auth/roles'
-import { addBusinessDays, istDate, istEndOfDay } from '@/lib/followups/dates'
+import { addBusinessDays, istDate, istEndOfDay, teamReminderAt } from '@/lib/followups/dates'
 import { FOLLOW_UP_COLS, toFollowUpRow, viewsForRows } from '@/lib/followups/store'
 import type { FollowUpAction, FollowUpRow, FollowUpView } from '@/lib/followups/types'
 import { createAdminSupabase } from '@/lib/supabase/admin'
@@ -156,6 +156,51 @@ export async function followUpAction(
   // The status guard makes a close by the job in the meantime win: nothing is updated and the user is told.
   const res = await db.from('follow_ups').update(patch).eq('id', id).in('status', UNRESOLVED).select(FOLLOW_UP_COLS)
   if (res.error) throw new Error(`followUpAction: ${res.error.message}`)
+  const updated = ((res.data ?? []) as DbRow[])[0]
+  if (!updated) throw new Error('This follow-up is already closed.')
+  const [view] = await viewsForRows(db, [toFollowUpRow(updated)])
+  return view
+}
+
+/**
+ * "Remind client on": the team sets when Shadow reminds the client about one open (or missed) document request.
+ * Same roles and scope as followUpAction. `dateYmd` and `hm` are IST and checked by teamReminderAt (a weekday, office
+ * hours, future, within 30 days). The time becomes the item's due_at, so the reminder job (lib/touches/nudge-plan)
+ * waits for it and the team's own chase cards start then too. Clears the alert state like Extend. The two-reminder
+ * limit per item still applies: reminders already sent are not reset.
+ * Throws the same errors as followUpAction, Error('Only document requests get client reminders.') or
+ * Error(<teamReminderAt message>).
+ */
+export async function setFollowUpReminder(
+  user: AppUser,
+  id: string,
+  dateYmd: string,
+  hm: string,
+  now = new Date(),
+): Promise<FollowUpView> {
+  assertCanMutate(user, ['senior_accountant', 'intern', 'admin'])
+  const when = teamReminderAt(dateYmd, hm, now)
+  if (!when.ok) throw new Error(when.error)
+  const db = createAdminSupabase()
+  const { data, error } = id
+    ? await db.from('follow_ups').select(FOLLOW_UP_COLS).eq('id', id).maybeSingle()
+    : { data: null, error: null }
+  if (error && !isInvalidInput(error)) throw new Error(`setFollowUpReminder: ${error.message}`)
+  if (!data) throw new Error('Follow-up not found.')
+  const row = toFollowUpRow(data as DbRow)
+  if (!scopeOf(user).all && !(await canAccessClient(db, user, row.client_id))) throw new ForbiddenError()
+  if (CLOSED.includes(row.status)) throw new Error('This follow-up is already closed.')
+  if (row.kind !== 'document') throw new Error('Only document requests get client reminders.')
+
+  const patch: Database['public']['Tables']['follow_ups']['Update'] = {
+    due_at: when.at,
+    status: 'open',
+    escalated_at: null,
+    reminder_count: 0,
+    last_reminded_at: null,
+  }
+  const res = await db.from('follow_ups').update(patch).eq('id', id).in('status', UNRESOLVED).select(FOLLOW_UP_COLS)
+  if (res.error) throw new Error(`setFollowUpReminder: ${res.error.message}`)
   const updated = ((res.data ?? []) as DbRow[])[0]
   if (!updated) throw new Error('This follow-up is already closed.')
   const [view] = await viewsForRows(db, [toFollowUpRow(updated)])

@@ -5,6 +5,7 @@ const mocks = vi.hoisted(() => ({
   requireUser: vi.fn(),
   assertNotViewingAs: vi.fn(),
   followUpAction: vi.fn(),
+  setFollowUpReminder: vi.fn(),
   revalidatePath: vi.fn(),
 }))
 
@@ -18,9 +19,9 @@ vi.mock('@/lib/auth/session', async () => {
     ViewAsReadOnlyError: roles.ViewAsReadOnlyError,
   }
 })
-vi.mock('@/lib/data', () => ({ followUpAction: mocks.followUpAction }))
+vi.mock('@/lib/data', () => ({ followUpAction: mocks.followUpAction, setFollowUpReminder: mocks.setFollowUpReminder }))
 
-import { followUpFormAction } from './follow-up-actions'
+import { followUpFormAction, followUpRemindAction } from './follow-up-actions'
 
 const asha = { id: 'u1', email: 'asha@example.com', name: 'Asha', role: 'senior_accountant', vaId: 'va1' }
 const ID = '3f6c2a8e-1b2d-4c5e-9f00-112233445566'
@@ -88,5 +89,56 @@ describe('followUpFormAction', () => {
       error: 'Could not update the follow-up. Please try again.',
     })
     expect(console.error).toHaveBeenCalled()
+  })
+})
+
+describe('followUpRemindAction', () => {
+  const remind = (id: string, date: string, time: string) => {
+    const f = new FormData()
+    f.set('id', id)
+    f.set('date', date)
+    f.set('time', time)
+    return f
+  }
+
+  beforeEach(() => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-12-08T10:00:00+05:30')) // Tue
+    return () => vi.useRealTimers()
+  })
+
+  it('sets the reminder and revalidates', async () => {
+    mocks.setFollowUpReminder.mockResolvedValue({})
+    expect(await followUpRemindAction(prev, remind(ID, '2026-12-10', '11:00'))).toEqual({ ok: true, error: null })
+    expect(mocks.setFollowUpReminder).toHaveBeenCalledWith(asha, ID, '2026-12-10', '11:00')
+    expect(mocks.revalidatePath).toHaveBeenCalledWith('/home')
+  })
+
+  it('shows the date rule and never calls the data layer for a bad date or time', async () => {
+    expect(await followUpRemindAction(prev, remind(ID, '2026-12-12', '11:00'))).toEqual({
+      ok: false,
+      error: 'Client reminders go out Monday to Friday only.',
+    })
+    expect(await followUpRemindAction(prev, remind(ID, '2026-12-10', '20:00'))).toEqual({
+      ok: false,
+      error: 'Pick a time between 9:30 AM and 6:30 PM.',
+    })
+    expect(await followUpRemindAction(prev, remind('not-a-uuid', '2026-12-10', '11:00'))).toEqual({
+      ok: false,
+      error: 'Pick a reminder date and time.',
+    })
+    expect(mocks.setFollowUpReminder).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    [new ViewAsReadOnlyError(), 'Read only while viewing as another accountant.'],
+    [new ForbiddenError(), 'You cannot change this follow-up.'],
+    [new Error('Only document requests get client reminders.'), 'Only document requests get client reminders.'],
+    [new Error('This follow-up is already closed.'), 'This follow-up is already closed.'],
+    [new Error('setFollowUpReminder: connection refused'), 'Could not set the reminder. Please try again.'],
+  ])('maps errors to friendly text (%s)', async (err, text) => {
+    mocks.setFollowUpReminder.mockRejectedValue(err)
+    expect(await followUpRemindAction(prev, remind(ID, '2026-12-10', '11:00'))).toEqual({ ok: false, error: text })
+    expect(mocks.revalidatePath).not.toHaveBeenCalled()
   })
 })

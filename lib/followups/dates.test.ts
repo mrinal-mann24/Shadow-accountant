@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { addBusinessDays, isBusinessDay, istDate, istEndOfDay, isYmd, resolveDue } from './dates'
+import { addBusinessDays, isBusinessDay, istDate, istEndOfDay, isYmd, resolveDue, teamReminderAt } from './dates'
 
 // Calendar used below: 2026-11-18 Wed, 2026-11-21 Sat, 2026-11-22 Sun, 2026-11-28 Sat, 2026-11-30 Mon,
 // 2026-12-31 Thu, 2027-01-02 Sat.
@@ -159,5 +159,36 @@ describe('resolveDue', () => {
 
   it('throws only when the message time is invalid', () => {
     expect(() => resolveDue('2026-11-19', null, 'garbage')).toThrow(RangeError)
+  })
+})
+
+describe('teamReminderAt', () => {
+  // Tue 8 Dec 2026, 10:00 IST.
+  const now = new Date('2026-12-08T10:00:00+05:30')
+
+  it('returns the IST instant for a weekday in office hours', () => {
+    expect(teamReminderAt('2026-12-10', '11:00', now)).toEqual({ ok: true, at: '2026-12-10T05:30:00.000Z' })
+    expect(teamReminderAt('2026-12-08', '09:30', new Date('2026-12-08T09:00:00+05:30'))).toEqual({
+      ok: true,
+      at: '2026-12-08T04:00:00.000Z',
+    })
+    expect(teamReminderAt('2026-12-08', '18:29', now).ok).toBe(true)
+  })
+
+  it.each([
+    ['', '11:00', 'Pick a reminder date.'],
+    ['2026-02-30', '11:00', 'Pick a reminder date.'],
+    ['2026-12-10', '', 'Pick a reminder time.'],
+    ['2026-12-10', '25:00', 'Pick a reminder time.'],
+    ['2026-12-12', '11:00', 'Client reminders go out Monday to Friday only.'],
+    ['2026-12-13', '11:00', 'Client reminders go out Monday to Friday only.'],
+    ['2026-12-10', '09:29', 'Pick a time between 9:30 AM and 6:30 PM.'],
+    ['2026-12-10', '18:30', 'Pick a time between 9:30 AM and 6:30 PM.'],
+    ['2026-12-10', '19:00', 'Pick a time between 9:30 AM and 6:30 PM.'],
+    ['2026-12-08', '10:00', 'Pick a time in the future.'],
+    ['2026-12-07', '11:00', 'Pick a time in the future.'],
+    ['2027-01-08', '11:00', 'Pick a date within 30 days.'],
+  ])('refuses %s %s', (date, hm, error) => {
+    expect(teamReminderAt(date, hm, now)).toEqual({ ok: false, error })
   })
 })

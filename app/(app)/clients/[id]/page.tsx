@@ -36,7 +36,7 @@ import {
 } from '@/lib/data'
 import type { ClientDetail, ClientListItem } from '@/lib/data/types'
 import type { FollowUpView } from '@/lib/followups/types'
-import { followUpFormAction } from './follow-up-actions'
+import { followUpFormAction, followUpRemindAction } from './follow-up-actions'
 import { setWhatsappGroupAction } from './group-actions'
 import { saveMeetingNotesAction, scopeFormAction } from './scope-actions'
 
@@ -205,6 +205,7 @@ export default async function ClientPage({
                 items={followUps}
                 nowIso={now.toISOString()}
                 action={followUpFormAction}
+                remindAction={followUpRemindAction}
                 user={{ role: user.role, viewingAs: Boolean(user.viewingAs) }}
               />
             </Section>

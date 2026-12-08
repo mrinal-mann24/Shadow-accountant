@@ -5,7 +5,7 @@
 // This is a client module: server code (pages, actions) may render its components but must not call its helpers
 // (they would be client references there). Pass plain props instead.
 import Link from 'next/link'
-import { useActionState } from 'react'
+import { useActionState, useState } from 'react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import type { FollowUpAction, FollowUpKind, FollowUpView } from '@/lib/followups/types'
@@ -255,6 +255,70 @@ function RowActions({ f, action, disabled }: { f: FollowUpView; action: Action; 
   )
 }
 
+/** YYYY-MM-DD in IST, `addDays` after `now`. */
+export function istYmd(now: Date, addDays = 0): string {
+  return new Date(now.getTime() + IST_OFFSET_MS + addDays * DAY_MS).toISOString().slice(0, 10)
+}
+
+/**
+ * "11:00 am, 10 Dec" for a document whose due time the team set ("Remind client on"), else null. A day-only date
+ * (client ETA, Extend, the default first chase) is 19:00 IST and is reminded at 09:30 that morning, so it is not shown.
+ */
+export function teamSetReminder(dueAt: string | null | undefined, now: Date): string | null {
+  const due = dueAt ? Date.parse(dueAt) : NaN
+  if (Number.isNaN(due)) return null
+  const ist = new Date(due + IST_OFFSET_MS)
+  if (ist.getUTCHours() === 19 && ist.getUTCMinutes() === 0) return null
+  const clock = new Intl.DateTimeFormat('en-IN', { timeZone: 'Asia/Kolkata', hour: 'numeric', minute: '2-digit', hour12: true })
+  return `${clock.format(new Date(due))}, ${shortIstDate(due, now)}`
+}
+
+/** "Remind client on [date] [time]": the team picks when Shadow reminds the client about this document. */
+function RemindForm({ f, action, disabled, now }: { f: FollowUpView; action: Action; disabled: boolean; now: Date }) {
+  const [state, formAction, pending] = useActionState(action, { ok: true, error: null })
+  const [sent, setSent] = useState(false)
+  return (
+    <form action={formAction} onSubmit={() => setSent(true)} className="flex flex-wrap items-center gap-1.5 text-xs">
+      <input type="hidden" name="id" value={f.id} />
+      <label htmlFor={`remind-date-${f.id}`} className="text-muted-foreground">
+        Remind client on
+      </label>
+      <input
+        id={`remind-date-${f.id}`}
+        type="date"
+        name="date"
+        required
+        min={istYmd(now)}
+        max={istYmd(now, 30)}
+        disabled={disabled || pending}
+        className="h-7 rounded-md border border-input bg-background px-2 text-xs"
+      />
+      <input
+        aria-label="Reminder time"
+        type="time"
+        name="time"
+        required
+        min="09:30"
+        max="18:25"
+        step={300}
+        defaultValue="10:00"
+        disabled={disabled || pending}
+        className="h-7 rounded-md border border-input bg-background px-2 font-mono text-xs"
+      />
+      <Button type="submit" variant="outline" size="xs" disabled={disabled || pending}>
+        Set reminder
+      </Button>
+      {pending && <span className="text-muted-foreground">Saving...</span>}
+      {!pending && state.error && (
+        <span role="status" className="text-destructive">
+          {state.error}
+        </span>
+      )}
+      {!pending && sent && state.ok && <span role="status" className="text-muted-foreground">Reminder set.</span>}
+    </form>
+  )
+}
+
 function Group({ title, children, count }: { title: string; count: number; children: React.ReactNode }) {
   if (count === 0) return null
   return (
@@ -303,11 +367,14 @@ export function FollowUpsPanel({
   items,
   nowIso,
   action,
+  remindAction,
   user,
 }: {
   items: FollowUpView[] | null
   nowIso: string
   action: Action
+  /** "Remind client on" for document requests; the form is left out when not passed. */
+  remindAction?: Action
   /** Only what canAct needs, so no identity reaches the browser. */
   user: { role: string; viewingAs: boolean }
 }) {
@@ -338,14 +405,33 @@ export function FollowUpsPanel({
             ))}
           </Group>
           <Group title="Documents to chase" count={g.documents.length}>
-            {g.documents.map((f) => (
-              <Row
-                key={f.id}
-                f={f}
-                meta={`Asked ${formatDateTime(f.sourceAt)} · ${plural(f.reminderCount, 'reminder', 'reminders')} sent`}
-                actions={actions(f)}
-              />
-            ))}
+            {g.documents.length > 0 && remindAction && (
+              <li className="pb-2 text-xs text-muted-foreground">
+                Shadow reminds the client at most twice per document, Monday to Friday, 9:30 AM to 6:30 PM.
+              </li>
+            )}
+            {g.documents.map((f) => {
+              const setFor = teamSetReminder(f.dueAt, now)
+              return (
+                <Row
+                  key={f.id}
+                  f={f}
+                  meta={[
+                    `Asked ${formatDateTime(f.sourceAt)}`,
+                    `${plural(f.reminderCount, 'reminder', 'reminders')} sent`,
+                    setFor ? `Client reminder set for ${setFor}` : null,
+                  ]
+                    .filter(Boolean)
+                    .join(' · ')}
+                  actions={
+                    <>
+                      {actions(f)}
+                      {remindAction && <RemindForm f={f} action={remindAction} disabled={disabled} now={now} />}
+                    </>
+                  }
+                />
+              )
+            })}
           </Group>
           <Group title="Client asked again" count={g.repeatAsks.length}>
             {g.repeatAsks.map((f) => (

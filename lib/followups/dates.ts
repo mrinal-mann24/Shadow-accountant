@@ -1,6 +1,7 @@
 // Pure date helpers for follow-ups. Safe anywhere (no server imports).
 // Business days are Monday to Saturday (Sunday skipped), like lib/metrics/business-time.ts. Public holidays are
 // not handled. A business day ends at 19:00 IST. India has no daylight saving, so IST is always UTC+05:30.
+import { OFFICE_CLOSE_MIN, OFFICE_OPEN_MIN } from '@/lib/touches/templates'
 
 export const IST = 'Asia/Kolkata'
 export const DAY_END = '19:00'
@@ -102,6 +103,33 @@ export const FIRST_CHASE_BUSINESS_DAYS = 2
  */
 export function defaultDocumentDue(askedAt: string): string {
   return istEndOfDay(addBusinessDays(askedAt, FIRST_CHASE_BUSINESS_DAYS))
+}
+
+/** How far ahead the team may set a client reminder. */
+export const TEAM_REMINDER_MAX_DAYS = 30
+
+/**
+ * The instant (ISO) for a client reminder the team set on a document request ("Remind client on"), or an error to
+ * show. Client reminders go out only in office hours (Monday to Friday, 09:30 to 18:30 IST, lib/touches/templates),
+ * so the date must be a weekday, the time inside those hours, after now and at most TEAM_REMINDER_MAX_DAYS ahead.
+ */
+export function teamReminderAt(dateYmd: string, hm: string, now: Date): { ok: true; at: string } | { ok: false; error: string } {
+  if (!isYmd(dateYmd)) return { ok: false, error: 'Pick a reminder date.' }
+  const t = HM.exec(hm)
+  if (!t) return { ok: false, error: 'Pick a reminder time.' }
+  const day = new Date(`${dateYmd}T00:00:00Z`).getUTCDay()
+  if (day === 0 || day === 6) return { ok: false, error: 'Client reminders go out Monday to Friday only.' }
+  const mins = Number(t[1]) * 60 + Number(t[2])
+  if (mins < OFFICE_OPEN_MIN || mins >= OFFICE_CLOSE_MIN) {
+    return { ok: false, error: 'Pick a time between 9:30 AM and 6:30 PM.' }
+  }
+  const at = istAt(dateYmd, hm)
+  const atMs = Date.parse(at)
+  if (atMs <= now.getTime()) return { ok: false, error: 'Pick a time in the future.' }
+  if (atMs - now.getTime() > TEAM_REMINDER_MAX_DAYS * 24 * 60 * 60_000) {
+    return { ok: false, error: `Pick a date within ${TEAM_REMINDER_MAX_DAYS} days.` }
+  }
+  return { ok: true, at }
 }
 
 /** Monday to Saturday (a YYYY-MM-DD date; the weekday does not depend on the timezone). */

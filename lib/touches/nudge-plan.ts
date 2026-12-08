@@ -4,7 +4,7 @@
 // client has not replied 24 hours after our ask (was 1 office hour until 7 Dec), at most 2 nudges per item, then the
 // intern and senior are alerted.
 
-import { isOfficeHours } from './templates'
+import { isOfficeHours, OFFICE_OPEN_MIN } from './templates'
 import type { TouchMessage, TouchMode } from './types'
 
 /** A nudge is due this long after the ask, the last nudge or the team's own chase of the item. */
@@ -28,8 +28,9 @@ export type NudgeItem = {
   askedAt: string
   /**
    * An agreed date (ISO): the client's ETA from WhatsApp, a team note after a call, or the Extend button (follow_ups
-   * due_at moved from its default). No nudge or escalation before it; after it the wait starts again from it, and a
-   * client message from before it (the one that gave the ETA) no longer counts as a response.
+   * due_at moved from its default), or a reminder time the team set. No nudge or escalation before its reminderTime;
+   * at that time the reminder is due, and a client message from before it (the one that gave the ETA) no longer
+   * counts as a response.
    */
   holdUntil?: string
 }
@@ -90,6 +91,20 @@ const IST_OFFSET_MS = 330 * 60_000
 
 function time(iso: string): number {
   return typeof iso === 'string' ? Date.parse(iso) : NaN
+}
+
+/** 19:00 IST: the time a follow-up deadline gets when only a day is known (client ETA, team note, Extend). */
+const DAY_ONLY_MIN = 19 * 60
+
+/**
+ * When to remind for an agreed date (8 Dec 2026, decided in chat). A day-only date (19:00 IST: a client ETA such as
+ * "by the 10th", a team note, Extend) is reminded that morning at office open, 09:30 IST, so before 10 AM. Any other
+ * time is one the team picked ("Remind on"), used as it is.
+ */
+export function reminderTime(holdMs: number): number {
+  const ist = holdMs + IST_OFFSET_MS
+  const minOfDay = (ist - Math.floor(ist / 86_400_000) * 86_400_000) / 60_000
+  return minOfDay === DAY_ONLY_MIN ? holdMs - (DAY_ONLY_MIN - OFFICE_OPEN_MIN) * 60_000 : holdMs
 }
 
 /** YYYY-MM-DD of an instant in IST. */
@@ -162,9 +177,11 @@ function attempts(ledger: NudgeLedger, followUpId: string): SentNudge[] {
 /**
  * Plans at most one nudge per client's main group for this run, and the escalations. Per item, in order:
  *   - skip sensitive items and asks before startAt; never start on an ask older than NUDGE_MAX_AGE_MS;
- *   - nothing before an agreed date (holdUntil: client ETA, team note after a call, Extend);
- *   - the reference time is the latest of the ask, the last nudge, a team message that chases the item itself and
- *     the agreed date;
+ *   - an agreed date (holdUntil: client ETA, team note after a call, Extend, a team-set time) is reminded at
+ *     reminderTime (09:30 IST on a day-only date, else the time set), or at the end of the day when the date was
+ *     agreed that same day; nothing before it, and once it comes the reminder is due at once;
+ *   - otherwise the reference time is the latest of the ask, the last nudge and a team message that chases the item
+ *     itself;
  *   - any client message in the group after the reference time means the client responded: no nudge, no escalation
  *     (the team reads the reply; the follow-ups job closes the item when it delivers the document);
  *   - due once NUDGE_GAP_MS (24 hours) has passed since the reference time;
@@ -219,24 +236,34 @@ export function planNudges(i: NudgePlanInput): NudgePlan {
         skipped.push({ followUpId: it.followUpId, reason: 'asked before nudges started' })
         continue
       }
-      // An agreed date (client ETA, team note after a call, Extend): nothing before it, the wait restarts from it.
+      // An agreed date (client ETA, team note after a call, Extend, a team-set time): nothing before its reminder time.
+      const sent = attempts(i.ledger, it.followUpId)
+      const lastNudgeMs = sent.length ? time(sent[sent.length - 1].at) : -Infinity
       const holdMs = it.holdUntil ? time(it.holdUntil) : -Infinity
       const hold = Number.isNaN(holdMs) ? -Infinity : holdMs
-      if (hold > nowMs) {
+      let remindAt = hold === -Infinity ? -Infinity : reminderTime(hold)
+      // "Will send today": the date was agreed on the day itself, so the morning reminder would land before or just
+      // after the promise. Wait for the end of that day instead (then the next office morning).
+      if (
+        remindAt < hold &&
+        sent.length === 0 &&
+        msgs.some((m) => time(m.at) > askedMs && time(m.at) < hold && istDay(time(m.at)) === istDay(hold))
+      ) {
+        remindAt = hold
+      }
+      if (remindAt > nowMs) {
         skipped.push({ followUpId: it.followUpId, reason: 'waiting for the agreed date' })
         continue
       }
-      const sent = attempts(i.ledger, it.followUpId)
-      const lastNudgeMs = sent.length ? time(sent[sent.length - 1].at) : -Infinity
       if (sent.length >= MAX_NUDGES_PER_ITEM) {
-        const fromMs = Math.max(lastNudgeMs, hold)
+        const fromMs = Math.max(lastNudgeMs, remindAt)
         if (i.ledger.items[it.followUpId]?.escalation) skipped.push({ followUpId: it.followUpId, reason: 'already escalated' })
         else if (repliedAfter(fromMs)) skipped.push({ followUpId: it.followUpId, reason: 'client replied' })
         else if (fromMs + NUDGE_GAP_MS <= nowMs) escalate.push({ followUpId: it.followUpId, clientId, item: it.item })
         else skipped.push({ followUpId: it.followUpId, reason: 'max nudges, waiting to escalate' })
         continue
       }
-      if (sent.length === 0 && nowMs - Math.max(askedMs, hold) > NUDGE_MAX_AGE_MS) {
+      if (sent.length === 0 && nowMs - Math.max(askedMs, remindAt) > NUDGE_MAX_AGE_MS) {
         skipped.push({ followUpId: it.followUpId, reason: 'too old' })
         continue
       }
@@ -244,17 +271,23 @@ export function planNudges(i: NudgePlanInput): NudgePlan {
         .filter((m) => time(m.at) > askedMs && !isReceiptAck(m.body) && mentionsItem(m.body, it.item))
         .map((m) => time(m.at))
       const lastChaseMs = Math.max(-Infinity, ...chases)
-      const refMs = Math.max(askedMs, lastNudgeMs, lastChaseMs, hold)
-      if (repliedAfter(refMs)) {
+      const anchorMs = Math.max(askedMs, lastNudgeMs, lastChaseMs)
+      if (remindAt > anchorMs) {
+        // The agreed reminder time has come and nothing newer happened: remind now (a client message from before it,
+        // such as the one that gave the ETA, does not count).
+        if (repliedAfter(remindAt)) skipped.push({ followUpId: it.followUpId, reason: 'client replied' })
+        else due.push({ it, askedMs, refMs: remindAt, n: sent.length + 1 })
+        continue
+      }
+      if (repliedAfter(anchorMs)) {
         skipped.push({ followUpId: it.followUpId, reason: 'client replied' })
         continue
       }
-      if (refMs + NUDGE_GAP_MS > nowMs) {
-        const reason = refMs === hold ? 'agreed date passed, waiting' : refMs === lastChaseMs ? 'team chased it' : 'not due yet'
-        skipped.push({ followUpId: it.followUpId, reason })
+      if (anchorMs + NUDGE_GAP_MS > nowMs) {
+        skipped.push({ followUpId: it.followUpId, reason: anchorMs === lastChaseMs ? 'team chased it' : 'not due yet' })
         continue
       }
-      due.push({ it, askedMs, refMs, n: sent.length + 1 })
+      due.push({ it, askedMs, refMs: anchorMs, n: sent.length + 1 })
     }
 
     if (due.length === 0) continue

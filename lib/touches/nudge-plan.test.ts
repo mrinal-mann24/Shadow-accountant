@@ -7,6 +7,7 @@ import {
   MAX_ITEMS_PER_NUDGE,
   mentionsItem,
   planNudges,
+  reminderTime,
   type NudgeItem,
   type NudgeLedger,
   type SentNudge,
@@ -238,39 +239,76 @@ describe('agreed date (client ETA, team note after a call, Extend)', () => {
   const hold = isoIst('2026-12-03', '19:00')
   const held = (extra: Partial<NudgeItem> = {}): NudgeItem => ({ ...item('a', asked), holdUntil: hold, ...extra })
 
-  it('sends nothing before the agreed date', () => {
-    const p = plan({ items: [held()], messages: [etaReply], now: ist('2026-12-03', '11:30') })
+  it('a day-only date (19:00 IST) is reminded at 09:30 IST that day; a set time is kept', () => {
+    expect(new Date(reminderTime(ist('2026-12-10', '19:00'))).toISOString()).toBe(isoIst('2026-12-10', '09:30'))
+    expect(new Date(reminderTime(ist('2026-12-10', '11:00'))).toISOString()).toBe(isoIst('2026-12-10', '11:00'))
+    expect(new Date(reminderTime(ist('2026-12-10', '19:01'))).toISOString()).toBe(isoIst('2026-12-10', '19:01'))
+  })
+
+  it('sends nothing before 09:30 on the ETA day', () => {
+    const p = plan({ items: [held()], messages: [etaReply], now: ist('2026-12-03', '09:25') })
     expect(p.planned).toEqual([])
     expect(reasons(p).a).toBe('waiting for the agreed date')
   })
 
-  it('reminds 24 hours after the agreed date when nothing came, despite the ETA reply', () => {
-    // Due Fri 19:00, after hours; the weekend is closed too, so Monday morning.
-    expect(plan({ items: [held()], messages: [etaReply], now: ist('2026-12-04', '18:00') }).planned).toEqual([])
-    const p = plan({ items: [held()], messages: [etaReply], now: ist('2026-12-07', '10:00') })
+  it('reminds on the ETA day at 09:30 (before 10 AM) when nothing came, despite the ETA reply', () => {
+    const p = plan({ items: [held()], messages: [etaReply], now: ist('2026-12-03', '09:30') })
     expect(p.planned).toHaveLength(1)
     expect(p.planned[0].items).toEqual([{ followUpId: 'a', item: held().item, n: 1 }])
-    expect(p.planned[0].since).toBe(hold)
+    expect(p.planned[0].since).toBe(isoIst('2026-12-03', '09:30'))
   })
 
-  it('a client message after the agreed date still stops the reminder', () => {
-    const later = msg('c2', isoIst('2026-12-04', '10:00'), 'client', 'Sending in an hour')
-    const p = plan({ items: [held()], messages: [etaReply, later], now: ist('2026-12-04', '12:00') })
+  it('then one more reminder 24 hours later, then the alert 24 hours after that', () => {
+    const one = ledger({ a: { nudges: [nudge(isoIst('2026-12-03', '09:30'), 1)] } })
+    expect(plan({ items: [held()], messages: [etaReply], ledger: one, now: ist('2026-12-03', '18:00') }).planned).toEqual([])
+    expect(plan({ items: [held()], messages: [etaReply], ledger: one, now: ist('2026-12-04', '09:29') }).planned).toEqual([])
+    const p = plan({ items: [held()], messages: [etaReply], ledger: one, now: ist('2026-12-04', '09:30') })
+    expect(p.planned[0].items[0].n).toBe(2)
+
+    const two = ledger({ a: { nudges: [nudge(isoIst('2026-12-03', '09:30'), 1), nudge(isoIst('2026-12-04', '09:30'), 2)] } })
+    expect(plan({ items: [held()], messages: [etaReply], ledger: two, now: ist('2026-12-05', '09:29') }).escalate).toEqual([])
+    expect(plan({ items: [held()], messages: [etaReply], ledger: two, now: ist('2026-12-05', '09:30') }).escalate).toEqual([
+      { followUpId: 'a', clientId: A, item: held().item },
+    ])
+  })
+
+  it('an ETA on a weekend day is reminded the next office morning', () => {
+    const sat = held({ holdUntil: isoIst('2026-12-05', '19:00') })
+    expect(plan({ items: [sat], messages: [etaReply], now: ist('2026-12-05', '09:30') }).planned).toEqual([])
+    expect(plan({ items: [sat], messages: [etaReply], now: ist('2026-12-07', '09:30') }).planned).toHaveLength(1)
+  })
+
+  it('a client reply to the ETA-day reminder stops the second one', () => {
+    const one = ledger({ a: { nudges: [nudge(isoIst('2026-12-03', '09:30'), 1)] } })
+    const later = msg('c2', isoIst('2026-12-03', '10:00'), 'client', 'Sending in an hour')
+    const p = plan({ items: [held()], messages: [etaReply, later], ledger: one, now: ist('2026-12-04', '10:00') })
     expect(p.planned).toEqual([])
     expect(reasons(p).a).toBe('client replied')
   })
 
-  it('continues the count after the date: a second reminder, then the alert', () => {
-    const one = ledger({ a: { nudges: [nudge(isoIst('2026-12-01', '12:00'), 1)] } })
-    const p = plan({ items: [held()], messages: [etaReply], ledger: one, now: ist('2026-12-07', '10:00') })
-    expect(p.planned[0].items[0].n).toBe(2)
+  it('"will send today" waits for the end of that day, then reminds the next office morning', () => {
+    const today = msg('c3', isoIst('2026-12-01', '15:00'), 'client', 'Will send today')
+    const sameDay = held({ holdUntil: isoIst('2026-12-01', '19:00') })
+    const p = plan({ items: [sameDay], messages: [today], now: ist('2026-12-01', '16:00') })
+    expect(p.planned).toEqual([])
+    expect(reasons(p).a).toBe('waiting for the agreed date')
+    const next = plan({ items: [sameDay], messages: [today], now: ist('2026-12-02', '09:30') })
+    expect(next.planned).toHaveLength(1)
+    expect(next.planned[0].since).toBe(isoIst('2026-12-01', '19:00'))
+  })
 
-    const two = ledger({ a: { nudges: [nudge(isoIst('2026-12-01', '12:00'), 1), nudge(isoIst('2026-12-01', '13:30'), 2)] } })
-    expect(plan({ items: [held()], messages: [etaReply], ledger: two, now: ist('2026-12-03', '18:00') }).escalate).toEqual([])
-    expect(plan({ items: [held()], messages: [etaReply], ledger: two, now: ist('2026-12-04', '10:30') }).escalate).toEqual([])
-    expect(plan({ items: [held()], messages: [etaReply], ledger: two, now: ist('2026-12-04', '19:00') }).escalate).toEqual([
-      { followUpId: 'a', clientId: A, item: held().item },
-    ])
+  it('a team-set time is reminded at that exact time', () => {
+    const set = held({ holdUntil: isoIst('2026-12-10', '11:00') })
+    expect(plan({ items: [set], messages: [etaReply], now: ist('2026-12-10', '10:59') }).planned).toEqual([])
+    const p = plan({ items: [set], messages: [etaReply], now: ist('2026-12-10', '11:00') })
+    expect(p.planned).toHaveLength(1)
+    expect(p.planned[0].since).toBe(isoIst('2026-12-10', '11:00'))
+  })
+
+  it('continues the count: a reminder sent before the date makes the ETA-day one the second', () => {
+    const one = ledger({ a: { nudges: [nudge(isoIst('2026-12-01', '12:00'), 1)] } })
+    const p = plan({ items: [held()], messages: [etaReply], ledger: one, now: ist('2026-12-03', '09:30') })
+    expect(p.planned[0].items[0].n).toBe(2)
   })
 
   it('measures the 7-day limit from the agreed date', () => {

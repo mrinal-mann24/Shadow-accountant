@@ -12,7 +12,9 @@ import {
   groupFollowUps,
   isActive,
   isFromHistory,
+  istYmd,
   kindLabel,
+  teamSetReminder,
 } from './follow-ups'
 
 // 18 Nov 2026, 11:30 am IST
@@ -196,5 +198,20 @@ describe('followUpClock', () => {
       tone: 'none',
     })
     expect(followUpClock(fu({ kind: 'repeat_ask', sourceAt: '2026-11-10T00:00:00Z' }), NOW).text).toBe('10 Nov')
+  })
+})
+
+describe('team-set reminder', () => {
+  it('shows a team-set time, never a day-only 19:00 IST date', () => {
+    expect(teamSetReminder('2026-12-10T05:30:00.000Z', NOW)).toBe('11:00 am, 10 Dec')
+    expect(teamSetReminder('2026-12-10T13:30:00.000Z', NOW)).toBeNull()
+    expect(teamSetReminder(null, NOW)).toBeNull()
+    expect(teamSetReminder('bad', NOW)).toBeNull()
+  })
+
+  it('istYmd gives the IST date, also late in the UTC evening', () => {
+    expect(istYmd(NOW)).toBe('2026-11-18')
+    expect(istYmd(NOW, 30)).toBe('2026-12-18')
+    expect(istYmd(new Date('2026-11-18T20:00:00Z'))).toBe('2026-11-19')
   })
 })
