@@ -15,11 +15,13 @@ const appUserByEmail = vi.fn()
 vi.mock('@/lib/teams/identity', () => ({ appUserByEmail: (...a: unknown[]) => appUserByEmail(...a) }))
 vi.mock('@/lib/agent/ask', () => ({ askShadow: vi.fn() }))
 const followUpAction = vi.fn()
+const setFollowUpReminder = vi.fn()
 vi.mock('@/lib/data', () => ({
   updateConversation: vi.fn(),
   ticketForUser: vi.fn(),
   reassignTicket: vi.fn(),
   followUpAction: (...a: unknown[]) => followUpAction(...a),
+  setFollowUpReminder: (...a: unknown[]) => setFollowUpReminder(...a),
   saveClientTranscript: vi.fn(),
 }))
 vi.mock('@/lib/teams/chat-store', () => ({ supabaseTeamsChatStore: { prune: vi.fn() } }))
@@ -113,12 +115,16 @@ describe('POST /api/teams/messages', () => {
     env.mockReturnValue({ appId: 'app', password: 'p', tenantId: 't' })
     verify.mockResolvedValue(undefined)
     followUpAction.mockResolvedValue({ id: 'f1' })
-    handle.mockImplementation(async (_a: unknown, deps: { followUps: { action: (...a: unknown[]) => Promise<unknown> } }) => {
+    setFollowUpReminder.mockResolvedValue({ id: 'f1' })
+    type FollowUps = { action: (...a: unknown[]) => Promise<unknown>; remind: (...a: unknown[]) => Promise<unknown> }
+    handle.mockImplementation(async (_a: unknown, deps: { followUps: FollowUps }) => {
       expect(await deps.followUps.action({ id: 'u1' }, 'f1', 'done')).toEqual({ id: 'f1' })
+      expect(await deps.followUps.remind({ id: 'u1' }, 'f1', '2026-12-10', '11:00')).toEqual({ id: 'f1' })
       return { status: 200 }
     })
     const res = await POST(req(JSON.stringify(activity)))
     expect(res.status).toBe(200)
     expect(followUpAction).toHaveBeenCalledWith({ id: 'u1' }, 'f1', 'done')
+    expect(setFollowUpReminder).toHaveBeenCalledWith({ id: 'u1' }, 'f1', '2026-12-10', '11:00')
   })
 })

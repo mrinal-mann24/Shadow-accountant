@@ -78,6 +78,7 @@ export function ClientGroupRow({ row, showSenior }: { row: ClientRowView; showSe
                 `${row.openTickets} open`,
                 row.score === null ? 'Not scored' : `Health ${row.score}`,
                 row.lastLabel || null,
+                row.payment?.text ?? null,
               ]
                 .filter(Boolean)
                 .join(' · ')}

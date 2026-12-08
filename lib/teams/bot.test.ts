@@ -175,6 +175,12 @@ function setup(
       if (action === 'extend') return { ...fuView, dueAt: '2026-11-19T12:30:00.000Z' }
       return { ...fuView, status: action === 'done' ? 'done' : 'cancelled' }
     }),
+    remind: vi.fn(async (user: AppUser, id: string, date: string, time: string): Promise<FollowUpView> => {
+      if (user.role === 'engineer') throw new ForbiddenError()
+      if (user.role === 'senior_accountant' && user.vaId !== fuView.vaId) throw new ForbiddenError()
+      if (id !== 'f2') throw new Error('Follow-up not found.')
+      return { ...fuView, id: 'f2', kind: 'document', item: 'Bank statement November', dueAt: new Date(`${date}T${time}:00+05:30`).toISOString() }
+    }),
   }
 
   const ask = vi.fn<AskShadow>(async () => ({
@@ -1438,5 +1444,87 @@ describe('follow-up card clicks', () => {
     const r = await handleActivity(click({ action: 'start', ticketId: 't1', kind: 'ticket', ref: 't1' }), s.deps)
     expect(cardText(body(r).value)).toContain('Started by Admin One')
     expect(s.followUps.action).not.toHaveBeenCalled()
+  })
+})
+
+describe('setting a client reminder by typing', () => {
+  const proposal = { followUpId: 'f2', clientId: 'c1', clientName: 'Acme Traders', item: 'Bank statement November', date: '2026-11-19', time: '11:00' }
+  const remindClick = (data: Record<string, unknown>): Activity =>
+    base({ type: 'invoke', name: 'adaptiveCard/action', value: { action: { type: 'Action.Execute', verb: 'remind', data } } })
+  const SET = { action: 'set', followUpId: 'f2', clientId: 'c1', date: '2026-11-19', time: '11:00' }
+
+  async function typed(o: Parameters<typeof setup>[0] = {}) {
+    const s = setup(o)
+    s.ask.mockResolvedValueOnce({ text: 'Check the card and press Set reminder.', citations: [], reminders: [proposal] })
+    await handleActivity(base({ text: 'remind Acme about the bank statement tomorrow at 11 am' }), s.deps)
+    await s.runDeferred()
+    return s
+  }
+
+  it('the answer, then a Set reminder card with the date and time; nothing is set yet', async () => {
+    const s = await typed()
+    expect(s.sent).toHaveLength(2)
+    expect(s.sent[0].activity.text).toContain('Set reminder')
+    const card = s.sent[1].activity.attachments?.[0].content
+    expect(cardText(card)).toContain('Remind Acme Traders?')
+    expect(cardText(card)).toContain('Bank statement November')
+    expect(cardText(card)).toContain('Thu, 19 Nov 2026, 11:00 am')
+    const actions = (card?.actions ?? []) as { type: string; title: string; data?: Record<string, unknown> }[]
+    expect(actions.filter((a) => a.type === 'Action.Execute').map((a) => [a.title, a.data])).toEqual([
+      ['Set reminder', SET],
+      ['Cancel', { ...SET, action: 'cancel' }],
+    ])
+    expect(s.followUps.remind).not.toHaveBeenCalled()
+  })
+
+  it('a senior accountant pressing Set reminder sets it (their own request, like Save) and the card shows who', async () => {
+    const s = await typed()
+    const r = await handleActivity(remindClick(SET), s.deps)
+    expect(s.followUps.remind).toHaveBeenCalledWith(expect.objectContaining({ email: 'asha@x.in' }), 'f2', '2026-11-19', '11:00', NOW)
+    const after = cardText(body(r).value)
+    expect(after).toContain('Reminder set for Thu, 19 Nov 2026, 11:00 am by Asha')
+    expect(after).not.toContain('Action.Execute')
+    expect(s.recorded).toHaveLength(0)
+  })
+
+  it('Cancel sets nothing and shows who cancelled', async () => {
+    const s = await typed()
+    const r = await handleActivity(remindClick({ ...SET, action: 'cancel' }), s.deps)
+    expect(s.followUps.remind).not.toHaveBeenCalled()
+    expect(cardText(body(r).value)).toContain('Cancelled by Asha')
+  })
+
+  it('refusals and safe errors become friendly lines; raw errors never reach the user', async () => {
+    const other = setup({ email: 'ravi@x.in' })
+    expect(body(await handleActivity(remindClick(SET), other.deps)).value).toBe(REFUSAL)
+    const eng = setup({ email: 'eng@x.in' })
+    expect(body(await handleActivity(remindClick(SET), eng.deps)).value).toBe(REFUSAL)
+
+    const cases: [Error, string][] = [
+      [new ViewAsReadOnlyError(), new ViewAsReadOnlyError().message],
+      [new Error('This follow-up is already closed.'), FOLLOW_UP_CLOSED],
+      [new Error('Follow-up not found.'), FOLLOW_UP_NOT_FOUND],
+      [new Error('Pick a time in the future.'), 'Pick a time in the future.'],
+      [new Error('Client reminders go out Monday to Friday only.'), 'Client reminders go out Monday to Friday only.'],
+      [new Error('Only document requests get client reminders.'), 'Only document requests get client reminders.'],
+    ]
+    for (const [e, text] of cases) {
+      const s = setup()
+      vi.mocked(s.followUps.remind).mockRejectedValueOnce(e)
+      expect(body(await handleActivity(remindClick(SET), s.deps)).value).toBe(text)
+    }
+    const s = setup()
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    vi.mocked(s.followUps.remind).mockRejectedValueOnce(new Error('setFollowUpReminder: connection refused at db.internal'))
+    const raw = body(await handleActivity(remindClick(SET), s.deps)).value
+    expect(String(raw)).not.toContain('db.internal')
+  })
+
+  it('a click with bad data is refused before anything is called', async () => {
+    const s = setup()
+    for (const bad of [{ ...SET, date: '19-11-2026' }, { ...SET, time: '11am' }, { ...SET, action: 'delete' }, { ...SET, followUpId: '' }]) {
+      expect(body(await handleActivity(remindClick(bad), s.deps)).value).toEqual({ code: 'BadRequest', message: INVALID_CARD })
+    }
+    expect(s.followUps.remind).not.toHaveBeenCalled()
   })
 })

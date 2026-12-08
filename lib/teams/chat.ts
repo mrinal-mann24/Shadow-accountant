@@ -27,6 +27,21 @@ export const NEW_CHAT = /^(new chat|reset|start over|forget)$/i
 export type ChatRow = { kind: 'user' | 'assistant'; content: string; created_at: string }
 
 /** What the model asked to save (lib/agent/ask.ts proposeSave). */
+/**
+ * A client reminder the AI proposed in the Teams chat (tool proposeReminder in lib/agent/ask.ts): one open document
+ * request, and the IST date and time to remind the client. Nothing is set until the user presses Set reminder.
+ */
+export type ReminderProposal = {
+  followUpId: string
+  clientId: string
+  clientName: string
+  item: string
+  /** YYYY-MM-DD, IST. */
+  date: string
+  /** HH:mm, IST. */
+  time: string
+}
+
 export type SaveProposal = {
   clientId: string
   clientName: string

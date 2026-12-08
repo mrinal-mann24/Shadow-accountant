@@ -290,6 +290,126 @@ describe('askShadowWith', () => {
     expect(failed.text).not.toContain('connection refused')
   })
 
+  it('proposeReminder takes a listed document by [n], checks role, kind and the date rule, and sets nothing', async () => {
+    // now = Wed 18 Nov 2026, 11:30 IST. [1] f1 (document, c1), [2] f2 (call, c1), [3] f3 (document, c2: outside Asha's scope).
+    const followUps: Record<string, { kind: string; item: string }> = {
+      f1: { kind: 'document', item: 'November bank statement' },
+      f2: { kind: 'call', item: 'Call about GST' },
+      f3: { kind: 'document', item: 'Sales register' },
+    }
+    const followUpForUser = vi.fn(async (_u: AppUser, _c: string, id: string) => followUps[id] ?? null)
+    type Call = { followUp: number; date: string; time: string }
+    let instructions = ''
+    const run = async (user: AppUser, calls: Call[], teams = true) => {
+      const deps: AskDeps = {
+        ...testDeps('ok'),
+        followUpForUser,
+        tools: (ctx) => {
+          ctx.registry.add({ kind: 'client', id: 'f1', clientId: 'c1', at: null, label: 'Follow-up: November bank statement' })
+          ctx.registry.add({ kind: 'client', id: 'f2', clientId: 'c1', at: null, label: 'Follow-up: Call about GST' })
+          ctx.registry.add({ kind: 'client', id: 'f3', clientId: 'c2', at: null, label: 'Follow-up: Sales register' })
+          return {}
+        },
+        generate: async (o) => {
+          instructions = o.instructions
+          expect('proposeReminder' in o.tools).toBe(teams)
+          const out = []
+          for (const c of calls) {
+            out.push(await (o.tools.proposeReminder as { execute: (i: unknown, x: unknown) => Promise<unknown> }).execute(c, { toolCallId: 't1', messages: [] }))
+          }
+          return { text: JSON.stringify(out) }
+        },
+      }
+      return askShadowWith(deps, user, 'Remind Alpha about the November bank statement on Thursday at 11 am', { teams })
+    }
+
+    const ok = await run(asha, [
+      { followUp: 1, date: '2026-11-19', time: '10:00' },
+      { followUp: 1, date: '2026-11-19', time: '11:00' }, // a correction replaces the first card
+    ])
+    expect(ok.reminders).toEqual([
+      { followUpId: 'f1', clientId: 'c1', clientName: 'Alpha Traders', item: 'November bank statement', date: '2026-11-19', time: '11:00' },
+    ])
+    expect(ok.text).toContain('Set reminder')
+    expect(instructions).toContain('Today (India time): Wednesday, 2026-11-18.')
+
+    const weekend = await run(asha, [{ followUp: 1, date: '2026-11-21', time: '11:00' }])
+    expect(weekend.reminders).toBeUndefined()
+    expect(weekend.text).toContain('Monday to Friday only')
+
+    const late = await run(asha, [{ followUp: 1, date: '2026-11-19', time: '19:00' }])
+    expect(late.text).toContain('9:30 AM and 6:30 PM')
+    const past = await run(asha, [{ followUp: 1, date: '2026-11-18', time: '10:00' }])
+    expect(past.text).toContain('in the future')
+    const far = await run(asha, [{ followUp: 1, date: '2027-01-15', time: '10:00' }])
+    expect(far.text).toContain('within 30 days')
+
+    const call = await run(asha, [{ followUp: 2, date: '2026-11-19', time: '11:00' }])
+    expect(call.reminders).toBeUndefined()
+    expect(call.text).toContain('Only document requests')
+
+    const outside = await run(asha, [{ followUp: 3, date: '2026-11-19', time: '11:00' }])
+    expect(outside.reminders).toBeUndefined()
+    expect(followUpForUser).not.toHaveBeenCalledWith(asha, 'c2', 'f3')
+
+    const unlisted = await run(asha, [{ followUp: 9, date: '2026-11-19', time: '11:00' }])
+    expect(unlisted.text).toContain('not listed in this answer')
+
+    delete followUps.f1
+    const gone = await run(asha, [{ followUp: 1, date: '2026-11-19', time: '11:00' }])
+    expect(gone.text).toContain('not an open follow-up')
+    followUps.f1 = { kind: 'document', item: 'November bank statement' }
+
+    const engineer: AppUser = { id: 'u9', email: 'eng@example.com', name: 'Eng', role: 'engineer', vaId: null }
+    const refused = await run(engineer, [{ followUp: 1, date: '2026-11-19', time: '11:00' }])
+    expect(refused.reminders).toBeUndefined()
+    expect(refused.text).toContain('Only a Senior Accountant')
+    const viewingAs: AppUser = { ...admin, viewingAs: { vaId: 'va1', name: 'Asha' } }
+    expect((await run(viewingAs, [{ followUp: 1, date: '2026-11-19', time: '11:00' }])).reminders).toBeUndefined()
+
+    await run(asha, [], false) // the web chat has no proposeReminder tool
+    expect(instructions).not.toContain('Today (India time)')
+  })
+
+  it('proposeReminder stops at the cap, and a failed lookup gives a safe error', async () => {
+    const ids = ['f1', 'f2', 'f3', 'f4']
+    const run = async (followUpForUser: AskDeps['followUpForUser'], calls: number[]) => {
+      const deps: AskDeps = {
+        ...testDeps('ok'),
+        followUpForUser,
+        tools: (ctx) => {
+          for (const id of ids) ctx.registry.add({ kind: 'client', id, clientId: 'c1', at: null, label: `Follow-up ${id}` })
+          return {}
+        },
+        generate: async (o) => {
+          const out = []
+          for (const followUp of calls) {
+            out.push(
+              await (o.tools.proposeReminder as { execute: (i: unknown, x: unknown) => Promise<unknown> }).execute(
+                { followUp, date: '2026-11-19', time: '11:00' },
+                { toolCallId: 't1', messages: [] },
+              ),
+            )
+          }
+          return { text: JSON.stringify(out) }
+        },
+      }
+      return askShadowWith(deps, asha, 'remind them all', { teams: true })
+    }
+    const doc = async () => ({ kind: 'document', item: 'Bank statement' })
+    const capped = await run(doc, [1, 2, 3, 4])
+    expect(capped.reminders?.map((r) => r.followUpId)).toEqual(['f1', 'f2', 'f3'])
+    expect(capped.text).toContain('At most 3 reminder cards')
+
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    const failed = await run(async () => {
+      throw new Error('followUpForUser: connection refused')
+    }, [1])
+    expect(failed.reminders).toBeUndefined()
+    expect(failed.text).toContain('Could not check this follow-up')
+    expect(failed.text).not.toContain('connection refused')
+  })
+
   it('repairs citation ranges and drops placeholder labels, so the sources still list', async () => {
     expect(normalizeCitations('All on Nirved [1-3]. Total 89 tickets [totals]. Items [n4-n5] and [n6].')).toBe(
       'All on Nirved [1][2][3]. Total 89 tickets. Items [4][5] and [6].',

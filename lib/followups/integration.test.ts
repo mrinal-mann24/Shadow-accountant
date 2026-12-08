@@ -12,7 +12,7 @@ vi.mock('@/lib/supabase/admin', () => ({ createAdminSupabase: () => state.db }))
 
 import { ForbiddenError } from '@/lib/auth/roles'
 import type { AppUser } from '@/lib/auth/types'
-import { followUpAction } from '@/lib/data'
+import { followUpAction, setFollowUpReminder } from '@/lib/data'
 import { createFakeSupabase, type FakeTables } from '@/lib/data/testing/fake-supabase'
 import type { Database } from '@/lib/db/types'
 import { clearTeamNumbersCache } from '@/lib/team'
@@ -357,7 +357,7 @@ function botDeps(w: ReturnType<typeof world>): { deps: BotDeps; runDeferred: () 
         throw new Error('not used')
       },
     },
-    followUps: { action: followUpAction }, // the real lib/data function over the fake database
+    followUps: { action: followUpAction, remind: setFollowUpReminder }, // the real lib/data functions over the fake database
     siteUrl: SITE,
     tenantId: TENANT,
     now: () => w.clock.now,

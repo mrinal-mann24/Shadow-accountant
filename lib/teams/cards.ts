@@ -328,6 +328,7 @@ export function helpCard(o: { siteUrl: string }): AdaptiveCard {
         ['General', 'Accounting, GST or Tally questions, or help drafting a message.'],
         ['Save', 'Paste a call transcript or meeting notes and say "save this for <client>". Press Save on the card to store it.'],
         ['Close', 'Say "close the GST ticket for <client>". I show the ticket with a link to close it in Shadow (Admins can press Close on the card).'],
+        ['Remind', 'Say "remind <client> about the bank statement on Thursday at 11 am". Check the date and time on the card and press Set reminder.'],
         ['new chat', 'Forget our earlier messages and start fresh'],
         ['help', 'Show this card'],
       ]),
@@ -566,6 +567,90 @@ const saveSchema = z.object({
 /** The data of a Save card click, or null for anything else. */
 export function parseSaveAction(value: unknown): { action: 'save' | 'cancel'; pendingId: string } | null {
   const r = saveSchema.safeParse(value)
+  return r.success ? r.data.action.data : null
+}
+
+// ---------------------------------------------------------------- remind card (Teams 1:1 chat)
+
+export const REMIND_VERB = 'remind'
+
+export type RemindCardView = { followUpId: string; clientId: string; clientName: string; item: string; date: string; time: string }
+export type RemindHandled = { action: 'set' | 'cancelled'; by: string; at: string }
+
+/** "Thu, 10 Dec 2026, 11:00 am" for an IST date (YYYY-MM-DD) and time (HH:mm); the raw text when it is not valid. */
+export function formatRemindAt(date: string, time: string): string {
+  const d = new Date(`${date}T${time}:00+05:30`)
+  if (Number.isNaN(d.getTime())) return `${date} ${time}`
+  const parts = Object.fromEntries(
+    new Intl.DateTimeFormat('en-IN', {
+      timeZone: 'Asia/Kolkata',
+      weekday: 'short',
+      day: 'numeric',
+      month: 'short',
+      year: 'numeric',
+      hour: 'numeric',
+      minute: '2-digit',
+      hour12: true,
+    })
+      .formatToParts(d)
+      .map((p) => [p.type, p.value]),
+  )
+  return `${parts.weekday}, ${parts.day} ${parts.month} ${parts.year}, ${parts.hour}:${parts.minute} ${String(parts.dayPeriod).toLowerCase()}`
+}
+
+/**
+ * "Remind <client>?" for a reminder the AI proposed in the 1:1 chat: the document, the date and time, and
+ * Set reminder / Cancel. After a click it shows who did what instead.
+ */
+export function remindCard(v: RemindCardView, o: { siteUrl: string; handled?: RemindHandled }): AdaptiveCard {
+  const when = formatRemindAt(v.date, v.time)
+  const body: unknown[] = [heading(`Remind ${safe(v.clientName, MAX_TITLE)}?`)]
+  const item = safe(v.item, MAX_ITEM)
+  if (item) body.push(text(item, { weight: 'Bolder' }))
+  body.push(facts([['When', when]]))
+  const open = openUrl('Open in Shadow', followUpsUrl(o.siteUrl, v.clientId))
+  if (o.handled) {
+    const by = clip(plainText(o.handled.by || 'someone'), 80)
+    const at = formatIst(o.handled.at)
+    const label = o.handled.action === 'set' ? `Reminder set for ${when} by ${by}` : `Cancelled by ${by}`
+    body.push(text(`${label}${at ? `, ${at}` : ''}`, { weight: 'Bolder', separator: true, spacing: 'Medium' }))
+    return card(body, [open])
+  }
+  body.push(
+    text('Shadow sends the client a WhatsApp reminder at this time, then one more 24 hours later if nothing comes (at most 2 per document). Nothing is set until you press Set reminder.', {
+      isSubtle: true,
+      size: 'Small',
+    }),
+  )
+  const button = (title: string, action: 'set' | 'cancel', extra: Record<string, unknown> = {}) => ({
+    type: 'Action.Execute',
+    title,
+    verb: REMIND_VERB,
+    data: { action, followUpId: v.followUpId, clientId: v.clientId, date: v.date, time: v.time },
+    ...extra,
+  })
+  return card(body, [button('Set reminder', 'set', { style: 'positive' }), button('Cancel', 'cancel'), open])
+}
+
+const remindSchema = z.object({
+  action: z.object({
+    type: z.literal('Action.Execute'),
+    verb: z.literal(REMIND_VERB),
+    data: z.object({
+      action: z.enum(['set', 'cancel']),
+      followUpId: id,
+      clientId: id,
+      date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+      time: z.string().regex(/^\d{2}:\d{2}$/),
+    }),
+  }),
+})
+
+export type RemindCardData = z.infer<typeof remindSchema>['action']['data']
+
+/** The data of a Set reminder card click, or null for anything else. */
+export function parseRemindAction(value: unknown): RemindCardData | null {
+  const r = remindSchema.safeParse(value)
   return r.success ? r.data.action.data : null
 }
 

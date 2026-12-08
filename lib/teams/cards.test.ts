@@ -6,13 +6,16 @@ import {
   followUpCard,
   followUpRefParts,
   formatIst,
+  formatRemindAt,
   formatWaiting,
   helpCard,
   MAX_SUMMARY,
   MAX_TITLE,
   parseCardAction,
   parseFollowUpAction,
+  parseRemindAction,
   plainText,
+  remindCard,
   reminderCard,
   ticketCard,
   closeTicketCard,
@@ -144,6 +147,62 @@ describe('closeTicketCard', () => {
   it('masks credentials in the ticket text', () => {
     const s = json(closeTicketCard({ ...ticket, summary: 'password: abc123' }, { siteUrl: SITE }))
     expect(s).not.toContain('abc123')
+  })
+})
+
+describe('remindCard (typed "remind client" command)', () => {
+  const view = { followUpId: 'f-1', clientId: 'c-9', clientName: 'Acme Traders', item: 'November bank statement', date: '2026-11-19', time: '11:00' }
+  const FOLLOW_UPS_LINK = 'https://shadow.example.com/clients/c-9#follow-ups'
+
+  it('formats the IST date and time, and falls back to the raw text', () => {
+    expect(formatRemindAt('2026-11-19', '11:00')).toBe('Thu, 19 Nov 2026, 11:00 am')
+    expect(formatRemindAt('2026-12-08', '15:05')).toBe('Tue, 8 Dec 2026, 3:05 pm')
+    expect(formatRemindAt('bad', 'x')).toBe('bad x')
+  })
+
+  it('asks to confirm, shows the document and time, and has Set reminder, Cancel and Open in Shadow', () => {
+    const c = remindCard(view, { siteUrl: SITE })
+    const s = json(c)
+    expect(s).toContain('Remind Acme Traders?')
+    expect(s).toContain('November bank statement')
+    expect(s).toContain('Thu, 19 Nov 2026, 11:00 am')
+    expect(s).toContain('Nothing is set until you press Set reminder.')
+    const ex = executes(c)
+    expect(ex.map((a) => a.title)).toEqual(['Set reminder', 'Cancel'])
+    for (const a of ex) expect(a.verb).toBe('remind')
+    expect(ex.map((a) => a.data)).toEqual([
+      { action: 'set', followUpId: 'f-1', clientId: 'c-9', date: '2026-11-19', time: '11:00' },
+      { action: 'cancel', followUpId: 'f-1', clientId: 'c-9', date: '2026-11-19', time: '11:00' },
+    ])
+    expect(openUrls(c)).toEqual([{ type: 'Action.OpenUrl', title: 'Open in Shadow', url: FOLLOW_UPS_LINK }])
+  })
+
+  it('masks credentials and keeps client text plain', () => {
+    const s = json(remindCard({ ...view, item: 'password: abc123 see https://evil.test/x' }, { siteUrl: SITE }))
+    expect(s).not.toContain('abc123')
+    expect(s).not.toContain('https://evil.test')
+  })
+
+  it('handled state shows who set or cancelled it, with no buttons', () => {
+    const set = remindCard(view, { siteUrl: SITE, handled: { action: 'set', by: 'Harshit Jain', at: '2026-11-18T10:15:00Z' } })
+    expect(executes(set)).toHaveLength(0)
+    expect(json(set)).toContain('Reminder set for Thu, 19 Nov 2026, 11:00 am by Harshit Jain, 18 Nov, 3:45 pm')
+    const cancelled = remindCard(view, { siteUrl: SITE, handled: { action: 'cancelled', by: 'Harshit Jain', at: '2026-11-18T10:15:00Z' } })
+    expect(json(cancelled)).toContain('Cancelled by Harshit Jain')
+    expect(openUrls(cancelled).map((a) => a.url)).toEqual([FOLLOW_UPS_LINK])
+  })
+
+  it('parses only a well formed Set reminder or Cancel click', () => {
+    const click = (data: Record<string, unknown>, verb = 'remind') => ({ action: { type: 'Action.Execute', verb, data } })
+    const data = { action: 'set', followUpId: 'f-1', clientId: 'c-9', date: '2026-11-19', time: '11:00' }
+    expect(parseRemindAction(click(data))).toEqual(data)
+    expect(parseRemindAction(click({ ...data, action: 'cancel' }))?.action).toBe('cancel')
+    expect(parseRemindAction(click(data, 'ticket'))).toBeNull()
+    expect(parseRemindAction(click({ ...data, action: 'delete' }))).toBeNull()
+    expect(parseRemindAction(click({ ...data, date: '19/11/2026' }))).toBeNull()
+    expect(parseRemindAction(click({ ...data, time: '11 am' }))).toBeNull()
+    expect(parseRemindAction(click({ ...data, followUpId: '' }))).toBeNull()
+    expect(parseRemindAction(null)).toBeNull()
   })
 })
 

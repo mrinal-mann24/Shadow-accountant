@@ -14,8 +14,11 @@ import {
   helpCard,
   parseCardAction,
   parseFollowUpAction,
+  parseRemindAction,
   parseSaveAction,
+  remindCard,
   reminderCard,
+  REMIND_VERB,
   SAVE_VERB,
   saveCard,
   ticketCard,
@@ -73,6 +76,11 @@ export type BotFollowUps = {
    * can be extended.'
    */
   action: (user: AppUser, id: string, action: FollowUpAction, now?: Date) => Promise<FollowUpView>
+  /**
+   * lib/data setFollowUpReminder: senior_accountant, intern (own clients) or admin; document requests only; the date
+   * and time are checked again (weekday, office hours, future, within 30 days). Throws ForbiddenError or a safe Error.
+   */
+  remind: (user: AppUser, id: string, date: string, time: string, now?: Date) => Promise<FollowUpView>
 }
 
 export type BotDeps = {
@@ -441,6 +449,7 @@ function refMatchesTicket(data: CardActionData): boolean {
 async function handleCardAction(activity: Activity, deps: BotDeps): Promise<BotReply> {
   if (isFollowUpVerb(activity.value)) return handleFollowUpAction(activity, deps)
   if (isSaveVerb(activity.value)) return handleSaveAction(activity, deps)
+  if (verbOf(activity.value) === REMIND_VERB) return handleRemindAction(activity, deps)
   const data = parseCardAction(activity.value)
   if (!data || !refMatchesTicket(data)) return invokeBadRequest(INVALID_CARD)
 
@@ -642,6 +651,56 @@ async function handleFollowUpAction(activity: Activity, deps: BotDeps): Promise<
   return invokeCard(card)
 }
 
+// ---------------------------------------------------------------- remind card clicks (Teams 1:1 chat)
+
+function verbOf(value: unknown): unknown {
+  const action = (value as { action?: { verb?: unknown } } | null)?.action
+  return typeof action === 'object' && action !== null ? action.verb : undefined
+}
+
+/** setFollowUpReminder and teamReminderAt messages that are safe to show as they are. */
+const REMIND_SAFE = /^(Pick |Client reminders go out|Only document requests get client reminders\.)/
+
+function remindError(e: unknown): string {
+  if (e instanceof ViewAsReadOnlyError) return e.message
+  if (e instanceof ForbiddenError) return REFUSAL
+  const message = e instanceof Error ? e.message : ''
+  if (/already closed/i.test(message)) return FOLLOW_UP_CLOSED
+  if (/not found/i.test(message)) return FOLLOW_UP_NOT_FOUND
+  if (REMIND_SAFE.test(message)) return message
+  console.error('[teams-bot] set reminder failed:', message || String(e))
+  return FAILED
+}
+
+// The card is sent only in the 1:1 chat of the person who asked. Unlike alert cards, accountants may press it: it
+// answers their own request, like the Save card. The follow_ups row is the record (due_at), so nothing is written to
+// teams_notifications; a second click just sets the same time again.
+async function handleRemindAction(activity: Activity, deps: BotDeps): Promise<BotReply> {
+  const data = parseRemindAction(activity.value)
+  if (!data) return invokeBadRequest(INVALID_CARD)
+  const who = await identify(activity, deps)
+  if (who.kind === 'unknown') return invokeMessage(NOT_SET_UP)
+  if (who.kind === 'failed') return invokeMessage(LOOKUP_FAILED)
+  const { user } = who
+  const now = (deps.now ?? (() => new Date()))()
+  const at = now.toISOString()
+
+  let view: { clientName: string; item: string } = { clientName: 'the client', item: '' }
+  if (data.action === 'set') {
+    try {
+      const v = await deps.followUps.remind(user, data.followUpId, data.date, data.time, now)
+      view = { clientName: v.clientName, item: v.item }
+    } catch (e) {
+      return invokeMessage(remindError(e))
+    }
+  }
+  const card = remindCard(
+    { followUpId: data.followUpId, clientId: data.clientId, clientName: view.clientName, item: view.item, date: data.date, time: data.time },
+    { siteUrl: deps.siteUrl, handled: { action: data.action === 'set' ? 'set' : 'cancelled', by: user.name, at } },
+  )
+  return invokeCard(card)
+}
+
 // ---------------------------------------------------------------- messages
 
 const LINK_ESCALATIONS = /^link\s+escalations$/i
@@ -728,6 +787,8 @@ async function handleMessage(activity: Activity, deps: BotDeps): Promise<BotRepl
           out += `\n\n${FAILED}`
         }
       }
+      // The tool checked role, scope, kind and the date rule; the click checks them all again.
+      for (const p of r.reminders ?? []) cards.push(remindCard(p, { siteUrl: deps.siteUrl }))
       if (r.save) {
         const content = textToSave(r.save, message, history)
         if (!content) {

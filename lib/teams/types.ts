@@ -8,7 +8,7 @@
 
 import type { AppUser } from '@/lib/auth/types'
 import type { ChatTurn } from '@/lib/agent/scope'
-import type { SaveProposal } from './chat'
+import type { ReminderProposal, SaveProposal } from './chat'
 
 // ---------------------------------------------------------------- Bot Framework activities (subset we use)
 
@@ -163,4 +163,10 @@ export type AskShadow = (
   user: AppUser,
   question: string,
   o?: { history?: ChatTurn[]; teams?: boolean },
-) => Promise<{ text: string; citations: { n: number; label: string; link?: string }[]; save?: SaveProposal; closes?: string[] }>
+) => Promise<{
+  text: string
+  citations: { n: number; label: string; link?: string }[]
+  save?: SaveProposal
+  closes?: string[]
+  reminders?: ReminderProposal[]
+}>
