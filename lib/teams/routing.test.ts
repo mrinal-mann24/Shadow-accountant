@@ -48,6 +48,32 @@ describe('buildRoutes', () => {
     expect(r.accountant('va1')?.id).toBe('a:asha')
   })
 
+  it('engineers() and person() use 1:1 chats only: Engineers not Admins, no channel fallback, no viewing as', async () => {
+    const chats: PersonalChats = {
+      'asha@x.in': chat('a:asha'),
+      'raghav@x.in': chat('a:raghav'),
+      'eng@x.in': chat('a:eng'),
+      'Eng2@X.in': chat('a:eng2'),
+      'gone@x.in': chat('a:gone'),
+    }
+    const who: Record<string, AppUser> = {
+      ...people,
+      'Eng2@X.in': { id: 'u7', email: 'eng2@x.in', name: 'Eng Two', role: 'engineer', vaId: null },
+      'gone@x.in': { id: 'u8', email: 'gone@x.in', name: 'Gone', role: 'engineer', vaId: null, viewingAs: { vaId: 'va1', name: 'Asha' } },
+    }
+    const r = await buildRoutes(MAP, chats, async (e) => who[e] ?? null)
+    expect(r.engineers().map((t) => t.id)).toEqual(['a:eng', 'a:eng2'])
+    expect(r.engineers('ENG@x.in').map((t) => t.id)).toEqual(['a:eng2'])
+    expect(r.person(' Asha@X.in ')?.id).toBe('a:asha')
+    expect(r.person('eng2@x.in')?.id).toBe('a:eng2')
+    expect(r.person('gone@x.in')).toBeNull()
+    expect(r.person('nobody@x.in')).toBeNull()
+
+    const none = await buildRoutes(MAP, { 'raghav@x.in': chat('a:raghav') }, resolve)
+    expect(none.engineers()).toEqual([])
+    expect(none.person('asha@x.in')).toBeNull()
+  })
+
   it('falls back to the Escalations channel when no Admin or Engineer has a chat', async () => {
     const r = await buildRoutes(MAP, { 'asha@x.in': chat('a:asha') }, resolve)
     expect(r.escalations()).toEqual([{ id: 'ch-esc', name: 'Escalations', serviceUrl: MAP.serviceUrl }])

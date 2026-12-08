@@ -1,10 +1,11 @@
 // Where Shadow posts a card: each person's 1:1 chat with Shadow first, a linked channel only as the fallback.
-// Used by the teams-notify job (lib/teams/notify.ts), the follow-ups job (lib/followups/job.ts) and the bot
-// (ping and reassign). Pure apart from the injected store and user lookup, so it is unit tested.
+// Used by the teams-notify job (lib/teams/notify.ts), the follow-ups job (lib/followups/job.ts), the bot
+// (ping and reassign) and Shadow Issues (lib/issues/notify.ts). Pure apart from the injected store and user lookup, so it is unit tested.
 //
 //   Senior Accountant  -> their own 1:1 chat (cards for their clients: tickets, reminders, files, follow-ups)
 //   Admin, Engineer    -> their own 1:1 chat (escalations)
 //   Intern             -> their own 1:1 chat, only through interns(clientId) (touches trial notes for their clients)
+//   Shadow Issues      -> engineers() and person(email): 1:1 chats only, never a channel
 //   nobody in 1:1      -> the accountant's linked channel / the Escalations channel, when those still exist
 //
 // Roles are looked up again from the email on every load (the same rules as web sign-in), so a person who loses
@@ -22,6 +23,10 @@ export type Routes = {
   escalations(): DeliveryTarget[]
   /** 1:1 chats of the interns assigned to this client (their clients plus sub-groups). No channel fallback. */
   interns(clientId: string): DeliveryTarget[]
+  /** 1:1 chats of Engineers only (not Admins), leaving out exceptEmail. No channel fallback. Used by Shadow Issues. */
+  engineers(exceptEmail?: string): DeliveryTarget[]
+  /** This person's own 1:1 chat while they still have access, else null. No channel fallback. */
+  person(email: string): DeliveryTarget | null
   /** True when there is anywhere at all to post. */
   any: boolean
   /** Stored chats skipped: no access any more, or the lookup failed (with why). */
@@ -60,6 +65,8 @@ export async function buildRoutes(
   const byVa = new Map<string, DeliveryTarget>()
   const escalations: DeliveryTarget[] = []
   const internTargets: { target: DeliveryTarget; clientIds: Set<string> }[] = []
+  const byEmail = new Map<string, DeliveryTarget>()
+  const engineerEmails: string[] = []
   const skipped: string[] = []
   let lookupFailed = false
   // Look everyone up together (each lookup reads the accountants and auth users), then route in stored order.
@@ -89,6 +96,9 @@ export async function buildRoutes(
     if (user.role === 'senior_accountant' && user.vaId) byVa.set(user.vaId, target)
     if (ESCALATION_ROLES.includes(user.role) && !escalations.some((t) => t.id === target.id)) escalations.push(target)
     if (user.role === 'intern' && user.clientIds?.length) internTargets.push({ target, clientIds: new Set(user.clientIds) })
+    const key = email.trim().toLowerCase()
+    byEmail.set(key, target)
+    if (user.role === 'engineer') engineerEmails.push(key)
   }
 
   const channel = (ref: { id: string; name: string | null } | null | undefined): DeliveryTarget | null =>
@@ -107,6 +117,16 @@ export async function buildRoutes(
     },
     escalations: () => finalEscalations,
     interns: (clientId) => internTargets.filter((i) => i.clientIds.has(clientId)).map((i) => i.target),
+    engineers: (exceptEmail) => {
+      const except = exceptEmail?.trim().toLowerCase()
+      const out: DeliveryTarget[] = []
+      for (const e of engineerEmails) {
+        const t = byEmail.get(e) as DeliveryTarget
+        if (e !== except && !out.some((x) => x.id === t.id)) out.push(t)
+      }
+      return out
+    },
+    person: (email) => byEmail.get(email.trim().toLowerCase()) ?? null,
     any: byVa.size > 0 || finalEscalations.length > 0 || Object.keys(map?.accountants ?? {}).length > 0,
     skipped,
     lookupFailed,

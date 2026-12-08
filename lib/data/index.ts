@@ -22,6 +22,20 @@ export {
   setWhatsappGroup,
   GTM_OPS_ROLES,
 } from './gtm-ops'
+export {
+  listIssues,
+  getIssue,
+  listIssueAssignees,
+  issueEngineerNames,
+  createIssue,
+  updateIssue,
+  commentOnIssue,
+  IssueNotFoundError,
+  IssueConflictError,
+  ISSUE_NOT_FOUND,
+  type IssueAssignee,
+  type CreateIssueOptions,
+} from './issues'
 export { scopeOf, canAccessClient, scopedClientIds } from './scope'
 export { ForbiddenError, ViewAsReadOnlyError } from '@/lib/auth/roles'
 export type * from './types'

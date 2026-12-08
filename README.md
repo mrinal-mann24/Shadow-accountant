@@ -106,7 +106,28 @@ Routes: `/login`, `/auth/callback` (code exchange), `/auth/sign-out` (POST).
 | `/tickets`                                    | everyone                               | Ticket list with close, reopen and tag (accountants and admins). Pilot clients also get a Suggested reply in the panel (below) |
 | `/ask`                                        | everyone                               | AI chat over the user's own clients, every claim cited                                        |
 | `/admin`, `/admin/assignment`, `/admin/users` | admin (engineer sees Team only)        | Team workload, client assignment, users and roles                                             |
-| `/engineer`                                   | engineer                               | Data sources, failed processing with retry, council on / off, job commands, AI usage, view as |
+| `/engineer`                                   | engineer                               | Data sources, Shadow Issues waiting, failed processing with retry, council on / off, job commands, AI usage, view as |
+| `/issues`, `/issues/SHD-<n>`                  | everyone (own issues; all for admin and engineer) | Shadow Issues: bugs, ideas and questions about Shadow itself. See "Shadow Issues" below |
+
+## Shadow Issues
+
+Anyone can report a problem or idea about Shadow itself (not a client ticket); it reaches the Engineer. Spec:
+`specs/shadow-issues-v1.md`. Table `shadow_issues` (`supabase/applied/2026-12-08-shadow-issues.sql`), read and written
+only through `lib/data/issues.ts`; the rules are in `lib/issues/rules.ts`.
+
+- **Raise**: "Report an issue" at the top of every page (the page path, browser and app version are attached), or in
+  the Teams 1:1 chat with Shadow: `bug <text>`, `idea <text>`, `question: <text>`, then Send on the card. The first
+  line is the title. At most 20 a day per person. Credentials are masked before anything is stored.
+- **See**: interns and Senior Accountants see the issues they raised (`/issues`, "My issues"; `my issues` in Teams lists the
+  open ones).
+  Admins see every issue, read only. The Engineer sees the board (New, Triaged, In progress, Done in the last 14
+  days) and a list with filters.
+- **Change**: only the Engineer sets status, priority, assignee and duplicate. The Engineer comments on any issue, the
+  reporter on their own. "View as" is read only.
+- **Teams cards** (1:1 chats only, never a channel, never to the person who made the change): a new issue to every
+  Engineer; Done, Won't do or Duplicate and Engineer comments to the reporter; the reporter's reply to the Engineers.
+  Sent right after the save (`lib/issues/notify.ts`), best effort: a failed send is logged and never fails the save.
+  Nobody gets a card until they have opened the 1:1 chat with Shadow.
 
 ## Scheduled jobs
 

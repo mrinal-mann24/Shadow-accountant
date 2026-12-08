@@ -11,7 +11,17 @@ import { RetryButton } from '@/components/engineer/retry-button'
 import { formatLatency } from '@/components/engineer/usage'
 import { requireUser } from '@/lib/auth/session'
 import { listViewAsOptions } from '@/lib/auth/view-as'
-import { getCouncilUsage, getSystemHealth, listClients, type ClientListItem, type CouncilUsageReport, type SystemHealth } from '@/lib/data'
+import {
+  getCouncilUsage,
+  getSystemHealth,
+  listClients,
+  listIssues,
+  type ClientListItem,
+  type CouncilUsageReport,
+  type SystemHealth,
+} from '@/lib/data'
+import { isClosed } from '@/lib/issues/rules'
+import type { IssueRow } from '@/lib/issues/types'
 import { jobsWriteEnabled } from '@/lib/jobs/guard'
 
 export const metadata = { title: 'System' }
@@ -36,16 +46,18 @@ async function baseUrl(): Promise<string | null> {
 
 export default async function EngineerPage() {
   const user = await requireUser(['engineer'])
-  const [healthR, clientsR, usageR, viewAsR] = await Promise.allSettled([
+  const [healthR, clientsR, usageR, viewAsR, issuesR] = await Promise.allSettled([
     getSystemHealth(user),
     listClients(user),
     getCouncilUsage(user, USAGE_WINDOW_DAYS),
     listViewAsOptions(),
+    listIssues(user),
   ])
   const health = settled(healthR, 'system health')
   const clients = settled(clientsR, 'clients')
   const usage = settled(usageR, 'council usage')
   const viewAs = settled(viewAsR, 'view as options')
+  const issues = settled(issuesR, 'issues')
   const hints = jobHints(await baseUrl())
   const writing = hints.filter((j) => jobsWriteEnabled(j.key)).map((j) => j.key)
   const writes = writing.length > 0
@@ -53,7 +65,7 @@ export default async function EngineerPage() {
 
   return (
     <div className="mx-auto flex max-w-6xl flex-col gap-6">
-      <PageHeader title="System" description="Data sources, failed processing, the ticket council, jobs and AI usage.">
+      <PageHeader title="System" description="Data sources, Shadow Issues, failed processing, the ticket council, jobs and AI usage.">
         <Badge variant={writes ? 'destructive' : 'secondary'}>{writes ? `Job writes are ON (${writing.length} of ${hints.length})` : 'Jobs are in dry-run mode'}</Badge>
       </PageHeader>
 
@@ -61,7 +73,7 @@ export default async function EngineerPage() {
         {!health ? (
           <LoadError what="system health" />
         ) : (
-          <DataSources health={health} now={now} />
+          <DataSources health={health} now={now} issues={issues} />
         )}
       </Section>
 
@@ -139,7 +151,31 @@ export default async function EngineerPage() {
   )
 }
 
-function DataSources({ health, now }: { health: SystemHealth; now: Date }) {
+/** Shadow Issues waiting for the Engineer: new ones (not looked at yet) and open blockers. */
+function IssuesStat({ issues }: { issues: IssueRow[] | null }) {
+  if (!issues) return <Stat label="Shadow Issues" value="Not loaded" tone="warning" hint="Could not load issues. See the server log." />
+  const fresh = issues.filter((r) => r.status === 'new').length
+  const blockers = issues.filter((r) => r.severity === 'blocker' && !isClosed(r.status)).length
+  return (
+    <Stat
+      label="Shadow Issues"
+      value={`${fresh} new`}
+      tone={fresh > 0 ? 'warning' : 'default'}
+      hint={
+        <>
+          <span className={blockers > 0 ? 'font-medium text-destructive' : undefined}>
+            {blockers} open {blockers === 1 ? 'blocker' : 'blockers'}.
+          </span>{' '}
+          <Link href="/issues?status=new" className="text-primary underline-offset-4 hover:underline">
+            See new issues
+          </Link>
+        </>
+      }
+    />
+  )
+}
+
+function DataSources({ health, now, issues }: { health: SystemHealth; now: Date; issues: IssueRow[] | null }) {
   const lastVerdictAt = health.lastCouncilVerdictAt
   const wa = isStale(health.lastMessageAt, now, LATE.whatsapp)
   const score = isStale(health.lastScoreRunAt, now, LATE.score)
@@ -204,6 +240,7 @@ function DataSources({ health, now }: { health: SystemHealth; now: Date }) {
             : 'Used to tell team replies from client messages.'
         }
       />
+      <IssuesStat issues={issues} />
     </div>
   )
 }

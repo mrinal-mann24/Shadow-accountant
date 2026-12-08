@@ -1,7 +1,8 @@
 // In-memory stand-in for the Supabase query builder, for unit tests only. Supports the subset of the
 // PostgREST API used by lib/data: select (incl. count head), update, insert, delete, eq, neq, in, lt, lte, gt, gte,
 // order, range, limit, maybeSingle, single. Column lists in select() are ignored (full rows returned).
-// Options: `unique` makes insert fail with Postgres code 23505 on a duplicate key; `fail` injects an error.
+// Options: `unique` makes insert fail with Postgres code 23505 on a duplicate key; `fail` injects an error;
+// `defaults` fills column defaults on insert.
 
 type R = Record<string, unknown>
 export type FakeTables = Record<string, R[]>
@@ -13,6 +14,8 @@ export type FakeOptions = {
   unique?: Record<string, string[][]>
   /** Return an error for a call instead of running it (null: run normally). */
   fail?: (call: { table: string; op: FakeOp }) => FakeError | null
+  /** Column defaults per table, applied to each inserted row like the database would (id, identity, now()). */
+  defaults?: Record<string, (row: R, existing: R[]) => R>
 }
 
 function cmp(a: unknown, b: unknown): number {
@@ -126,6 +129,17 @@ class FakeQuery implements PromiseLike<unknown> {
     if (this.op === 'insert') {
       const keys = this.opts.unique?.[this.table] ?? []
       const all = [...rows]
+      const fill = this.opts.defaults?.[this.table]
+      if (fill) {
+        // Like Postgres: a column sent as undefined is left out, so its default applies. Each row sees the rows
+        // already filled before it in the same batch.
+        const filled: R[] = []
+        for (const row of this.inserts) {
+          const given = Object.fromEntries(Object.entries(row).filter(([, v]) => v !== undefined))
+          filled.push({ ...fill(given, [...rows, ...filled]), ...given })
+        }
+        this.inserts = filled
+      }
       for (const row of this.inserts) {
         if (keys.some((cols) => all.some((r) => cols.every((c) => r[c] === row[c])))) {
           return { data: null, error: { message: 'duplicate key value violates unique constraint', code: '23505' } }

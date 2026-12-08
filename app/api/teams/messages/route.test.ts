@@ -16,6 +16,13 @@ vi.mock('@/lib/teams/identity', () => ({ appUserByEmail: (...a: unknown[]) => ap
 vi.mock('@/lib/agent/ask', () => ({ askShadow: vi.fn() }))
 const followUpAction = vi.fn()
 const setFollowUpReminder = vi.fn()
+const createIssue = vi.fn()
+const listIssues = vi.fn()
+const notifyIssue = vi.fn()
+vi.mock('@/lib/issues/notify', async () => {
+  const real = await vi.importActual<typeof import('@/lib/issues/notify')>('@/lib/issues/notify')
+  return { entriesAt: real.entriesAt, notifyIssue: (...a: unknown[]) => notifyIssue(...a) }
+})
 vi.mock('@/lib/data', () => ({
   updateConversation: vi.fn(),
   ticketForUser: vi.fn(),
@@ -23,6 +30,8 @@ vi.mock('@/lib/data', () => ({
   followUpAction: (...a: unknown[]) => followUpAction(...a),
   setFollowUpReminder: (...a: unknown[]) => setFollowUpReminder(...a),
   saveClientTranscript: vi.fn(),
+  createIssue: (...a: unknown[]) => createIssue(...a),
+  listIssues: (...a: unknown[]) => listIssues(...a),
 }))
 vi.mock('@/lib/teams/chat-store', () => ({ supabaseTeamsChatStore: { prune: vi.fn() } }))
 
@@ -126,5 +135,30 @@ describe('POST /api/teams/messages', () => {
     expect(res.status).toBe(200)
     expect(followUpAction).toHaveBeenCalledWith({ id: 'u1' }, 'f1', 'done')
     expect(setFollowUpReminder).toHaveBeenCalledWith({ id: 'u1' }, 'f1', '2026-12-10', '11:00')
+  })
+
+  it('wires Shadow Issues to lib/data and sends the cards for the entries of that write only', async () => {
+    env.mockReturnValue({ appId: 'app', password: 'p', tenantId: 't' })
+    verify.mockResolvedValue(undefined)
+    createIssue.mockResolvedValue({ number: 1 })
+    listIssues.mockResolvedValue([])
+    const at = new Date('2026-12-08T10:00:00.000Z')
+    const issue = {
+      number: 1,
+      activity: [
+        { at: '2026-12-01T00:00:00.000Z', by: 'a@x.in', byName: 'A', kind: 'comment', text: 'old' },
+        { at: at.toISOString(), by: 'a@x.in', byName: 'A', kind: 'created' },
+      ],
+    }
+    type Issues = { create: (...a: unknown[]) => Promise<unknown>; list: (...a: unknown[]) => Promise<unknown>; notify: (i: unknown, at: Date) => Promise<unknown> }
+    handle.mockImplementation(async (_a: unknown, deps: { issues: Issues }) => {
+      expect(await deps.issues.create({ id: 'u1' }, { type: 'bug' }, { source: 'teams' })).toEqual({ number: 1 })
+      expect(await deps.issues.list({ id: 'u1' })).toEqual([])
+      await deps.issues.notify(issue, at)
+      return { status: 200 }
+    })
+    expect((await POST(req(JSON.stringify(activity)))).status).toBe(200)
+    expect(createIssue).toHaveBeenCalledWith({ id: 'u1' }, { type: 'bug' }, { source: 'teams' })
+    expect(notifyIssue).toHaveBeenCalledWith(issue, [issue.activity[1]])
   })
 })

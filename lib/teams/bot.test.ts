@@ -16,6 +16,10 @@ import {
   formatAnswer,
   handleActivity,
   INVALID_CARD,
+  ISSUE_FAILED,
+  ISSUE_HOW,
+  ISSUE_TOO_LONG,
+  parseIssueCommand,
   MAX_QUESTION,
   MAX_QUESTIONS,
   NEW_CHAT_DONE,
@@ -34,6 +38,8 @@ import {
 } from './bot'
 import type { PendingMeta, PendingSave, TeamsChatStore } from './chat'
 import type { SaveTranscriptInput } from '@/lib/data/transcripts'
+import { IssueRuleError, planNewIssue } from '@/lib/issues/rules'
+import type { IssueRow, IssueSource } from '@/lib/issues/types'
 import type {
   Activity,
   AskShadow,
@@ -238,9 +244,33 @@ function setup(
     return { id: 'mt-1' }
   })
 
+  // Shadow Issues: the real planNewIssue (checks, masking, view-as refusal), kept in memory.
+  const issueRows: IssueRow[] = []
+  const issues = {
+    create: vi.fn(async (user: AppUser, input: unknown, opts: { source: IssueSource; context?: unknown; now?: Date }) => {
+      const row: IssueRow = {
+        id: `i${issueRows.length + 1}`,
+        number: issueRows.length + 1,
+        status: 'new',
+        priority: null,
+        assignee_email: null,
+        duplicate_of: null,
+        closed_at: null,
+        ...planNewIssue(user, input, { ...opts, now: opts.now ?? NOW }),
+      }
+      issueRows.push(row)
+      return row
+    }),
+    list: vi.fn(async (user: AppUser) =>
+      issueRows.filter((r) => user.role === 'admin' || user.role === 'engineer' || r.reporter_email === user.email),
+    ),
+    notify: vi.fn(async () => ({})),
+  }
+
   const deps: BotDeps = {
     chat,
     saveTranscript,
+    issues,
     connector: {
       send: vi.fn(async (serviceUrl: string, conversationId: string, activity: OutgoingActivity) => {
         sent.push({ serviceUrl, conversationId, activity })
@@ -266,7 +296,7 @@ function setup(
   const runDeferred = async () => {
     for (const t of tasks.splice(0)) await t()
   }
-  return { deps, sent, updated, tasks, runDeferred, recorded, saved, data, followUps, ask, chat, chatRows, saveTranscript, chats, store, getMap: () => map }
+  return { deps, sent, updated, tasks, runDeferred, recorded, saved, data, followUps, ask, chat, chatRows, saveTranscript, chats, store, issues, issueRows, getMap: () => map }
 }
 
 function base(over: Partial<Activity> = {}): Activity {
@@ -1116,7 +1146,7 @@ describe('de-duplication and rate limit', () => {
   it('allows 10 AI questions per email in 10 minutes, then asks the user to wait', async () => {
     let now = NOW.getTime()
     const s = setup({ now: () => new Date(now) })
-    for (let i = 0; i < MAX_QUESTIONS; i++) await handleActivity(base({ text: `question ${i}` }), s.deps)
+    for (let i = 0; i < MAX_QUESTIONS; i++) await handleActivity(base({ text: `ask ${i}` }), s.deps)
     await handleActivity(base({ text: 'one more' }), s.deps)
     await s.runDeferred()
     expect(s.ask).toHaveBeenCalledTimes(MAX_QUESTIONS)
@@ -1526,5 +1556,178 @@ describe('setting a client reminder by typing', () => {
       expect(body(await handleActivity(remindClick(bad), s.deps)).value).toEqual({ code: 'BadRequest', message: INVALID_CARD })
     }
     expect(s.followUps.remind).not.toHaveBeenCalled()
+  })
+})
+
+describe('Shadow Issues in Teams', () => {
+  type Execute = { type: string; title: string; verb: string; data: Record<string, unknown> }
+  const issueClick = (data: Record<string, unknown>): Activity =>
+    base({ type: 'invoke', name: 'adaptiveCard/action', value: { action: { type: 'Action.Execute', verb: 'issue', data } } })
+
+  /** Types the message and returns the draft card's Send and Cancel buttons. */
+  async function draft(text: string, o: Parameters<typeof setup>[0] = {}) {
+    const s = setup(o)
+    await handleActivity(base({ text }), s.deps)
+    const card = s.sent.at(-1)?.activity.attachments?.[0].content
+    const [send, cancel] = (card?.actions ?? []) as Execute[]
+    return { s, card, send, cancel }
+  }
+
+  it('parses bug, idea and question: first line the title, the rest the detail; other text is not a command', () => {
+    expect(parseIssueCommand('bug Tickets page is blank\nSince 10 am\non every client')).toEqual({
+      type: 'bug',
+      title: 'Tickets page is blank',
+      description: 'Since 10 am\non every client',
+    })
+    expect(parseIssueCommand('Idea: dark mode for the board')).toEqual({ type: 'feature', title: 'dark mode for the board', description: '' })
+    expect(parseIssueCommand('question')).toBe('empty')
+    expect(parseIssueCommand('bug:  ')).toBe('empty')
+    expect(parseIssueCommand('bugs in the GST ticket for Acme')).toBeNull()
+    expect(parseIssueCommand('questionnaire for Acme')).toBeNull()
+    // "question" needs a colon, so ordinary questions still go to Ask Shadow.
+    expect(parseIssueCommand('Question about GST filing date for Acme?')).toBeNull()
+    expect(parseIssueCommand('question how do I link a channel')).toBeNull()
+    expect(parseIssueCommand('Question: how do I link a channel?')).toEqual({ type: 'question', title: 'how do I link a channel?', description: '' })
+    expect(parseIssueCommand('what is the GST rate')).toBeNull()
+
+    const long = `bug ${'word '.repeat(40)}end`
+    const d = parseIssueCommand(long) as { title: string; description: string }
+    expect([...d.title].length).toBeLessThanOrEqual(120)
+    expect(d.title.endsWith('…')).toBe(true)
+    expect(d.description).toBe(long.slice(4))
+
+    // Emoji are two UTF-16 units each: the title is cut by the schema's count and never splits one.
+    const emoji = parseIssueCommand(`bug ${'😀'.repeat(70)}`) as { title: string }
+    expect(emoji.title.length).toBeLessThanOrEqual(120)
+    expect(emoji.title).toMatch(/^(😀)+…$/u)
+  })
+
+  it('a command shows a confirm card and raises nothing; the AI is not asked', async () => {
+    const { s, card, send, cancel } = await draft('bug Tickets page is blank\nSince 10 am')
+    expect(cardText(card)).toContain('Send this bug to the Engineer?')
+    expect(cardText(card)).toContain('Since 10 am')
+    expect([send.title, cancel.title]).toEqual(['Send', 'Cancel'])
+    expect(send.data).toEqual({ action: 'send', type: 'bug', title: 'Tickets page is blank', description: 'Since 10 am' })
+    expect(cancel.data).toEqual({ action: 'cancel', type: 'bug', title: 'Tickets page is blank', description: '' })
+    expect(s.issues.create).not.toHaveBeenCalled()
+    expect(s.ask).not.toHaveBeenCalled()
+  })
+
+  it('masks credentials before they reach the card, its data or the issue', async () => {
+    const { s, card, send } = await draft('bug Login fails for Acme\npassword: hunter2')
+    expect(cardText(card)).not.toContain('hunter2')
+    await handleActivity(issueClick(send.data), s.deps)
+    expect(JSON.stringify(s.issueRows)).not.toContain('hunter2')
+  })
+
+  it('the word alone explains how; in a channel it is refused like questions', async () => {
+    const { s } = await draft('idea')
+    expect(s.sent.at(-1)?.activity.text).toBe(ISSUE_HOW)
+    const ch = setup()
+    await handleActivity(channelActivity('bug Tickets page is blank'), ch.deps)
+    expect(ch.sent.at(-1)?.activity.text).toBe(DIRECT_ONLY)
+    expect(ch.issues.create).not.toHaveBeenCalled()
+  })
+
+  it('Send raises it as the person who pressed it, from Teams, then tells the Engineers; a second Send raises nothing more', async () => {
+    const { s, send } = await draft('bug Tickets page is blank')
+    const r = await handleActivity(issueClick(send.data), s.deps)
+    expect(s.issues.create).toHaveBeenCalledWith(
+      expect.objectContaining({ email: 'asha@x.in' }),
+      { type: 'bug', title: 'Tickets page is blank', description: '', area: 'teams' },
+      { source: 'teams', context: { teamsConversation: 'personal' }, now: NOW },
+    )
+    expect(s.issueRows[0]).toMatchObject({ reporter_email: 'asha@x.in', source: 'teams', area: 'teams', context: { teamsConversation: 'personal' } })
+    const after = cardText(body(r).value)
+    expect(after).toContain('Sent as SHD-1')
+    expect(after).toContain('https://shadow.example/issues/SHD-1')
+    expect(after).not.toContain('Action.Execute')
+
+    expect(s.issues.notify).not.toHaveBeenCalled()
+    await s.runDeferred()
+    expect(s.issues.notify).toHaveBeenCalledWith(s.issueRows[0], NOW)
+
+    const again = await handleActivity(issueClick(send.data), s.deps)
+    expect(cardText(body(again).value)).toContain('Sent as SHD-1')
+    expect(s.issueRows).toHaveLength(1)
+  })
+
+  it('two Sends at the same moment raise one issue', async () => {
+    const { s, send } = await draft('bug Tickets page is blank')
+    const [a, b] = await Promise.all([handleActivity(issueClick(send.data), s.deps), handleActivity(issueClick(send.data), s.deps)])
+    expect(s.issueRows).toHaveLength(1)
+    expect(cardText(body(a).value)).toContain('Sent as SHD-1')
+    expect(cardText(body(b).value)).toContain('Sent as SHD-1')
+  })
+
+  it('the same title with different detail, or after the window, is a new issue', async () => {
+    let now = NOW.getTime()
+    const s = setup({ now: () => new Date(now) })
+    const click = (description: string) => issueClick({ action: 'send', type: 'bug', title: 'Tickets page is blank', description })
+    await handleActivity(click('On Acme'), s.deps)
+    await handleActivity(click('On Bharat'), s.deps)
+    expect(s.issueRows).toHaveLength(2)
+    now += 11 * 60_000
+    await handleActivity(click('On Acme'), s.deps)
+    expect(s.issueRows).toHaveLength(3)
+  })
+
+  it('too long text gets a plain line and no card', async () => {
+    const { s } = await draft(`bug Tickets page is blank
+${'x'.repeat(4001)}`)
+    expect(s.sent.at(-1)?.activity.text).toBe(ISSUE_TOO_LONG)
+    expect(s.sent.at(-1)?.activity.attachments).toBeUndefined()
+  })
+
+  it('an Engineer can raise one too, and forged extra fields in the card data are ignored', async () => {
+    const s = setup({ email: 'eng@x.in' })
+    await handleActivity(
+      issueClick({ action: 'send', type: 'feature', title: 'Board shortcuts', description: '', reporter_email: 'asha@x.in', area: 'web', source: 'web' }),
+      s.deps,
+    )
+    expect(s.issueRows[0]).toMatchObject({ reporter_email: 'eng@x.in', reporter_role: 'engineer', area: 'teams', source: 'teams' })
+  })
+
+  it('Cancel raises nothing', async () => {
+    const { s, cancel } = await draft('question: How do I link a channel?')
+    const r = await handleActivity(issueClick(cancel.data), s.deps)
+    expect(cardText(body(r).value)).toContain('Cancelled. Nothing was sent.')
+    expect(s.issues.create).not.toHaveBeenCalled()
+  })
+
+  it('checks the card data again on the click: bad data is refused, a bad title gets the form message', async () => {
+    const s = setup()
+    expect(body(await handleActivity(issueClick({ action: 'send', type: 'task', title: 'x', description: '' }), s.deps)).value).toEqual({
+      code: 'BadRequest',
+      message: INVALID_CARD,
+    })
+    const short = await handleActivity(issueClick({ action: 'send', type: 'bug', title: 'abc', description: '' }), s.deps)
+    expect(body(short).value).toBe('Give the issue a title of at least 5 characters.')
+    expect(s.issueRows).toEqual([])
+  })
+
+  it('the daily limit is shown as it is; other failures get a plain line', async () => {
+    const { s, send } = await draft('bug Tickets page is blank')
+    s.issues.create.mockRejectedValueOnce(new IssueRuleError('You have raised 20 issues today.'))
+    expect(body(await handleActivity(issueClick(send.data), s.deps)).value).toBe('You have raised 20 issues today.')
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    s.issues.create.mockRejectedValueOnce(new Error('insert failed: duplicate key'))
+    expect(body(await handleActivity(issueClick(send.data), s.deps)).value).toBe(ISSUE_FAILED)
+  })
+
+  it('my issues lists only your own open issues, newest first', async () => {
+    const s = setup({ email: ADMIN })
+    const admin = users[ADMIN]
+    await s.deps.issues.create(admin, { type: 'bug', title: 'First one here', area: 'web' }, { source: 'web' })
+    await s.deps.issues.create(admin, { type: 'feature', title: 'Second one here', area: 'web' }, { source: 'web' })
+    await s.deps.issues.create(users['eng@x.in'], { type: 'bug', title: 'Not yours at all', area: 'web' }, { source: 'web' })
+    s.issueRows[0].status = 'done'
+    await handleActivity(base({ text: 'my issues' }), s.deps)
+    const text = cardText(s.sent.at(-1)?.activity.attachments?.[0].content)
+    expect(text).toContain('Your open issues (1)')
+    expect(text).toContain('SHD-2')
+    expect(text).not.toContain('SHD-1 ')
+    expect(text).not.toContain('Not yours')
+    expect(s.ask).not.toHaveBeenCalled()
   })
 })

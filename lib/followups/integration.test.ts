@@ -348,6 +348,13 @@ function botDeps(w: ReturnType<typeof world>): { deps: BotDeps; runDeferred: () 
     saveTranscript: async () => {
       throw new Error('not used')
     },
+    issues: {
+      create: async () => {
+        throw new Error('not used')
+      },
+      list: async () => [],
+      notify: async () => undefined,
+    },
     data: {
       updateConversation: async () => {
         throw new Error('not used')
