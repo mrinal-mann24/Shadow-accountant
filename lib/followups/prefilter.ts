@@ -70,6 +70,66 @@ export const ANSWER_WORDS = [
   'submitted', 'paid', 'uploaded', 'ho gaya', 'hogaya', 'kar diya', 'bhej diya', 'bhej di',
 ] as const
 
+/**
+ * Delivery words: the client says it sent or did the thing ("Done", "Shared already", "Email sent", "bhej diya",
+ * "recorded"). Only these let a bare confirmation close a document request without a model call (confirm.ts).
+ * Spelling variants of the same words count ("hogaya", "bhej di").
+ */
+export const DELIVERY_WORDS = [
+  'done', 'sent', 'shared', 'uploaded', 'emailed', 'mailed', 'already', 'recorded', 'ho gaya', 'hogaya', 'ho gya',
+  'hogya', 'ho chuka', 'bhej diya', 'bhej di', 'bhej dia', 'bhej diye', 'bhejdiya', 'kar diya', 'kar di', 'kar dia',
+  'kardiya', 'de diya',
+] as const
+
+/**
+ * Other ways to say it is sent or done ("Submitted", "Forwarded", "Updated", "On drive"): a confirmation the model
+ * reads with the request it answers, never closed by the rule. "Updated" can be the client's own work ("updated the
+ * sheet") or a reply to our update, so only the model with the context can tell.
+ */
+export const SOFT_DELIVERY_WORDS = ['submitted', 'forwarded', 'completed', 'updated', 'on drive', 'in drive', 'on mail'] as const
+
+/**
+ * Receipt words: the client got something FROM US ("Got it", "Received sir", "mil gaya"). In Indian WhatsApp these
+ * mean "I saw your message", never "I sent it", so they never deliver a document request; they can only close our
+ * own promise, and only through the model ("Received, thanks" right after we sent the promised file).
+ */
+export const RECEIPT_WORDS = ['received', 'recd', 'got it', 'mil gaya', 'mil gya'] as const
+
+/**
+ * A client saying something is already sent, done or received. Checked BEFORE the acknowledgement drop, so "Done" is
+ * not lost (9 Dec 2026 check: about half of 47 overdue follow-ups were already done, mostly closed by a client
+ * confirmation like these). What each kind may close: see DELIVERY_WORDS, SOFT_DELIVERY_WORDS, RECEIPT_WORDS.
+ */
+export const CONFIRM_WORDS = [...DELIVERY_WORDS, ...SOFT_DELIVERY_WORDS, ...RECEIPT_WORDS] as const
+
+/**
+ * Words that turn a confirmation into a negative, a promise, a doubt or a new ask ("not done", "nahi", "pending",
+ * "will send", "maybe sent", "ho gaya kya", "Received nothing"). Contractions count with or without the apostrophe
+ * ("haven't", "havent").
+ */
+export const NEGATIVE_WORDS = [
+  'not', 'no', 'nahi', 'nahin', 'nhi', 'nai', 'pending', 'yet', 'will', 'shall', "i'll", "we'll", 'ill',
+  'going to', 'tomorrow', 'tmrw', 'tommo', 'later', 'sending', 'trying', 'working on', 'please', 'pls', 'plz',
+  'kindly', 'can you', 'could you', 'can u', 'need', 'missing', 'wrong', 'error', 'issue', 'unable', 'cannot', 'cant',
+  'havent', 'hasnt', 'hadnt', 'didnt', 'dont', 'doesnt', 'wont', 'isnt', 'wasnt', 'nothing', 'none', 'maybe',
+  'perhaps', 'probably', 'shayad', 'kya', 'not yet', 'abhi nahi',
+] as const
+
+/** Words a bare confirmation may hold besides the confirm and acknowledgement words: no document named. */
+const BARE_FILLER = [
+  'on', 'in', 'to', 'via', 'the', 'a', 'mail', 'email', 'gmail', 'drive', 'gdrive', 'whatsapp', 'wa', 'have', 'has',
+  'had', 'been', 'is', 'are', 'was', 'were', 'it', 'its', 'them', 'these', 'those', 'same', 'i', 'we', 'me', 'us',
+  'tha', 'thi', 'hain', 'he', 'both', 'also', 'just', 'now', 'from', 'my', 'our', 'side', 'pe', 'par', 'mein',
+  'ko', 'ho', 'gaya', 'gya', 'chuka', 'bhej', 'diya', 'di', 'dia', 'diye', 'kar', 'de', 'mil', 'already', 'everything',
+  'that', 'this', 'there', 'here', 'as', 'well', 'mam', 'maam', 'sir', 'ji',
+] as const
+
+/** Meeting notes headers ("MOM", "Minutes of meeting", "Action items", "Discussion points"). */
+const MEETING_HEADER_RE =
+  /(?<![\p{L}\p{N}])(?:mom|minutes\s+of\s+(?:the\s+)?(?:meeting|call)|meeting\s+minutes|meeting\s+notes|notes\s+of\s+(?:the\s+)?(?:meeting|call)|call\s+notes|action\s+items?|action\s+points?|discussion\s+points?|points\s+discussed|key\s+takeaways|next\s+steps|agenda)(?![\p{L}\p{N}])/iu
+/** Meeting notes are long: at least this many characters. */
+export const MEETING_NOTES_MIN_CHARS = 250
+
 /** A short question (at most this many words ending in "?") counts as a possible repeat ask. */
 export const SHORT_ASK_MAX_WORDS = 20
 
@@ -93,6 +153,13 @@ const ANSWER_RE = wordsRegex(ANSWER_WORDS)
 /** "25th", "1st", "25/11", "25.11.2026", "25-11". */
 const DATE_RE = /(?<!\d)(?:\d{1,2}(?:st|nd|rd|th)|\d{1,2}[/.-]\d{1,2}(?:[/.-]\d{2,4})?)(?![\p{L}\p{N}])/iu
 const ACK = new Set<string>(ACK_WORDS)
+const CONFIRM_RE = wordsRegex(CONFIRM_WORDS)
+const DELIVERY_RE = wordsRegex(DELIVERY_WORDS)
+const SOFT_DELIVERY_RE = wordsRegex(SOFT_DELIVERY_WORDS)
+const RECEIPT_RE = wordsRegex(RECEIPT_WORDS)
+/** Negative words, plus "n't" contractions ("haven't", "didn't"). */
+const NEGATIVE_RE = new RegExp(`${wordsRegex(NEGATIVE_WORDS).source}|n['’]t(?![\\p{L}])`, 'iu')
+const BARE = new Set<string>([...ACK_WORDS, ...BARE_FILLER, ...CONFIRM_WORDS.filter((w) => !w.includes(' '))])
 
 /** Lowercase words of a message with emojis, symbols and punctuation dropped. */
 function words(body: string): string[] {
@@ -144,4 +211,64 @@ export function mightBeRepeatAsk(body: string | null | undefined): boolean {
   if (!text || isAckOnly(text)) return false
   if (REPEAT_RE.test(text)) return true
   return /\?\s*$/u.test(text.replace(/[\p{Extended_Pictographic}️‍\s]+$/gu, '')) && words(text).length <= SHORT_ASK_MAX_WORDS
+}
+
+/** va-bot logs a file as "[File shared: name.pdf] caption": only the caption is the client's words. */
+const FILE_TAG_RE = /\[File shared:[^\]]*\]/giu
+
+function captionOnly(body: string | null | undefined): string {
+  return (body ?? '').normalize('NFKC').replace(FILE_TAG_RE, ' ').trim()
+}
+
+/**
+ * True for a client message that says something is already sent or done ("Done", "Shared already", "Email sent",
+ * "already on Drive", "recorded", "Received, thanks", "bhej diya"). Never for a question ("Done?"), a negative ("not
+ * done", "nahi", "pending", "not yet"), a promise ("will send tomorrow") or a new ask ("please check, sent?").
+ */
+export function isClientConfirmation(body: string | null | undefined): boolean {
+  const text = captionOnly(body)
+  if (!text || text.includes('?')) return false
+  return CONFIRM_RE.test(text) && !NEGATIVE_RE.test(text)
+}
+
+/**
+ * A confirmation that names no document: only confirm words, acknowledgements and filler ("Done", "Sent sir",
+ * "Email sent", "Shared already", "already on Drive"). "Sent the HDFC statement" is a confirmation but not bare.
+ */
+export function isBareConfirmation(body: string | null | undefined): boolean {
+  if (!isClientConfirmation(body)) return false
+  const ws = words(captionOnly(body))
+  return ws.length > 0 && ws.every((x) => BARE.has(x))
+}
+
+/**
+ * A confirmation that says the client sent or did something (a delivery or soft delivery word), so it may refer to a
+ * document request. "Got it", "Received sir", "ok got it" are not: they only say the client saw or got our message.
+ */
+export function isDeliveryConfirmation(body: string | null | undefined): boolean {
+  if (!isClientConfirmation(body)) return false
+  const text = captionOnly(body)
+  return DELIVERY_RE.test(text) || SOFT_DELIVERY_RE.test(text)
+}
+
+/**
+ * A confirmation the rule may act on without a model call: bare, with a delivery word ("Done", "Sent sir", "Shared
+ * already", "bhej diya", "Already on drive") and no receipt word ("Got it, done" is left to the model).
+ */
+export function isRuleConfirmation(body: string | null | undefined): boolean {
+  if (!isBareConfirmation(body)) return false
+  const text = captionOnly(body)
+  return DELIVERY_RE.test(text) && !RECEIPT_RE.test(text)
+}
+
+/**
+ * Pasted meeting notes or minutes from our team ("MOM", "Minutes of meeting", "Action items", "Discussion points"):
+ * long, with a notes header, on several lines. Their action items are mostly our own work, so only lines addressed
+ * to the client count as document requests (9 Dec 2026: "lot bifurcation" from notes became a client request).
+ */
+export function looksLikeMeetingNotes(body: string | null | undefined): boolean {
+  const text = (body ?? '').trim()
+  if (text.length < MEETING_NOTES_MIN_CHARS || !MEETING_HEADER_RE.test(text)) return false
+  const lines = text.split(/\n+/).filter((l) => l.trim()).length
+  return lines >= 3
 }

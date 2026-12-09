@@ -57,13 +57,33 @@ export async function loadVaNames(db: Db): Promise<Map<string, string>> {
   return new Map((data ?? []).map((v) => [v.va_id, v.va_name]))
 }
 
-export async function loadScores(db: Db, clientIds: string[]): Promise<Map<string, ScoreRow>> {
+/**
+ * A client_scores row computed longer ago than this is treated as no score ("Not scored"). The health score job runs
+ * daily at 07:00 IST, so a fresh row is under 24 hours old. 50 hours covers one failed run in full: if today's run
+ * fails, yesterday's row (up to 48 hours old by tomorrow's 07:00 run) still shows, with 2 hours for a late run. A row
+ * past it belongs to a client the job no longer scores (sub-group, Inactive, test client, no messages in the window).
+ */
+export const SCORE_MAX_AGE_HOURS = 50
+
+/** The row when it is fresh at `now`, else undefined (same as a client with no row). Pure. */
+export function freshScore<T extends { computed_at: string | null }>(row: T | null | undefined, now: Date): T | undefined {
+  if (!row?.computed_at) return undefined
+  const at = new Date(row.computed_at).getTime()
+  if (!Number.isFinite(at)) return undefined
+  return now.getTime() - at <= SCORE_MAX_AGE_HOURS * 3_600_000 ? row : undefined
+}
+
+/** Fresh scores per client (see freshScore): a stale row is left out, so the client reads as unscored. */
+export async function loadScores(db: Db, clientIds: string[], now: Date = new Date()): Promise<Map<string, ScoreRow>> {
   const out = new Map<string, ScoreRow>()
   for (const ids of chunk(clientIds)) {
     const rows = await fetchAll('loadScores', (from, to) =>
       db.from('client_scores').select(SCORE_COLS).in('client_id', ids).order('client_id').range(from, to),
     )
-    for (const r of rows) out.set(r.client_id, r)
+    for (const r of rows) {
+      const fresh = freshScore(r, now)
+      if (fresh) out.set(r.client_id, fresh)
+    }
   }
   return out
 }

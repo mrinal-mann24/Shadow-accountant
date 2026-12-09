@@ -5,6 +5,7 @@ import { isActiveClient } from '@/lib/data/client-status'
 import { chunk, fetchAll } from '@/lib/data/paginate'
 import type { Database } from '@/lib/db/types'
 import { createAdminSupabase } from '@/lib/supabase/admin'
+import { isTestClient } from '@/lib/test-clients'
 import { effectiveDirection, getTeamNumbers, loadTeamNumbers } from '@/lib/team'
 import {
   FollowUpsTableMissingError,
@@ -234,7 +235,8 @@ export function supabaseFollowUpStore(db?: Db): FollowUpStore {
         .order('client_id')
       fail('pilot clients', error)
       return (data ?? [])
-        .filter((c) => isActiveClient(c.status))
+        // Test clients (lib/test-clients.ts) are never real follow-up work: no promises, requests or cards for them.
+        .filter((c) => isActiveClient(c.status) && !isTestClient(c.client_id))
         .map(({ client_id, client_name, va_id }) => ({ client_id, client_name, va_id }))
     },
 
@@ -393,7 +395,8 @@ export function supabaseFollowUpStore(db?: Db): FollowUpStore {
       ])
       const byId = new Map<string, FollowUpRow>()
       for (const r of lists.flat() as DbRow[]) if (!byId.has(r.id)) byId.set(r.id, toFollowUpRow(r))
-      const rows = [...byId.values()]
+      // Test clients never get Teams chase cards (lib/test-clients.ts); pilotClients already skips them in the scan.
+      const rows = [...byId.values()].filter((r) => !isTestClient(r.client_id))
       const sources = await sourceMessages(
         d,
         rows.map((r) => r.source_message_id),

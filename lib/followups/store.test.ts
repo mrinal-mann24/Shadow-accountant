@@ -2,6 +2,7 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import { describe, expect, it } from 'vitest'
 import type { Database } from '@/lib/db/types'
 import { createFakeSupabase, type FakeOptions, type FakeTables } from '@/lib/data/testing/fake-supabase'
+import { TEST_CLIENT_IDS } from '@/lib/test-clients'
 import { followUpViews, parseWatermark, supabaseFollowUpStore, WATERMARK_KEY } from './store'
 import { FollowUpsTableMissingError, type FollowUpRow } from './types'
 
@@ -76,6 +77,17 @@ describe('pilotClients', () => {
       { client_id: 'c1', client_name: 'Alpha', va_id: 'va1' },
       { client_id: 'c2', client_name: 'Beta', va_id: null },
     ])
+  })
+
+  it('leaves out test clients (lib/test-clients.ts): no follow-ups for them', async () => {
+    const testId = [...TEST_CLIENT_IDS][0]
+    const { store } = setup({
+      clients: [
+        { client_id: 'c1', client_name: 'Alpha', va_id: 'va1', council_enabled: true, status: 'Active' },
+        { client_id: testId, client_name: 'Test client', va_id: 'va1', council_enabled: true, status: 'Active' },
+      ],
+    })
+    expect(await store.pilotClients()).toEqual([{ client_id: 'c1', client_name: 'Alpha', va_id: 'va1' }])
   })
 })
 
@@ -301,6 +313,20 @@ describe('alertCandidates', () => {
     expect(out.find((r) => r.id === 'due')?.source_at).toBe('2026-11-10T06:00:00Z')
     // Source message missing: falls back to created_at.
     expect(out.find((r) => r.id === 'rep')?.source_at).toBe('2026-11-17T06:00:00.000Z')
+  })
+
+  it('leaves out test clients (no Teams chase cards for them)', async () => {
+    const testId = [...TEST_CLIENT_IDS][0]
+    const { store } = setup({
+      follow_ups: [
+        fu('real', { kind: 'document', due_at: '2026-11-18T10:00:00.000Z' }),
+        fu('test-doc', { client_id: testId, kind: 'document', due_at: '2026-11-18T10:00:00.000Z' }),
+        fu('test-promise', { client_id: testId, due_at: '2026-11-18T10:00:00.000Z' }),
+        fu('test-ask', { client_id: testId, kind: 'repeat_ask', due_at: null }),
+      ],
+    })
+    const out = await store.alertCandidates('2026-11-18T13:30:00.000Z')
+    expect(out.map((r) => r.id)).toEqual(['real'])
   })
 })
 

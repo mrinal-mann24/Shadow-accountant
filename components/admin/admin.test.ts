@@ -87,6 +87,8 @@ describe('teamKpis', () => {
       { vaId: 'v2', name: 'Ravi', status: 'active', clientCount: 0, openTickets: 0, openEscalations: 0, slaBreachedOpen: 1, unansweredClients: 0, avgServiceScore: null },
     ],
     unassignedClients: 1,
+    // Live from the tickets (buildTeamOverview), not the clients' score snapshot.
+    unansweredClients: 2,
     escalations: [{ id: 't1' } as TeamOverview['escalations'][number]],
     lowestHealth: [],
     hubspotLastSync: null,
@@ -99,14 +101,14 @@ describe('teamKpis', () => {
       openTickets: 6,
       openEscalations: 1,
       slaBreached: 3,
-      unansweredClients: 1,
+      unansweredClients: 2,
       scoredClients: 2,
       avgHealth: 70.5,
     })
   })
 
   it('has a null average when nobody is scored', () => {
-    const empty: TeamOverview = { accountants: [], unassignedClients: 0, escalations: [], lowestHealth: [], hubspotLastSync: null }
+    const empty: TeamOverview = { accountants: [], unassignedClients: 0, unansweredClients: 0, escalations: [], lowestHealth: [], hubspotLastSync: null }
     expect(teamKpis(empty, []).avgHealth).toBeNull()
     expect(teamKpis(empty, []).clients).toBe(0)
   })

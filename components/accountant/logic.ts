@@ -1,7 +1,7 @@
 // Pure helpers for the Senior Accountant screens. Client-safe (types only from lib/data).
 import { BUCKETS } from '@/lib/buckets'
 import type { ClientListItem, ConversationItem, DocumentItem } from '@/lib/data/types'
-import { isSlaBreachedNow, isWaitingOnUs } from '@/lib/data/waiting-side'
+import { clientsWaitingOnUs, isSlaBreachedNow, isWaitingOnUs } from '@/lib/data/waiting-side'
 
 export const DEFAULT_TIMEZONE = 'Asia/Kolkata'
 
@@ -14,10 +14,11 @@ export type HomeKpis = {
   slaBreached: number
   /** Mean service score of scored clients, rounded; null when none are scored. */
   avgHealth: number | null
-  /** Clients whose latest score shows a client message waiting for a reply. */
+  /** Clients with at least one of these tickets waiting on us (clientsWaitingOnUs), live from the tickets. */
   unanswered: number
 }
 
+/** `openTickets` is the screen's "waiting on us" set (Home passes needsYouNow), so Unanswered counts the same tickets. */
 export function computeHomeKpis(clients: ClientListItem[], openTickets: ConversationItem[]): HomeKpis {
   const open = openTickets.filter((t) => t.status === 'open')
   const scored = clients.map((c) => c.serviceScore).filter((s): s is number => s !== null)
@@ -26,7 +27,7 @@ export function computeHomeKpis(clients: ClientListItem[], openTickets: Conversa
     openTickets: open.length,
     slaBreached: open.filter(isSlaBreachedNow).length,
     avgHealth: scored.length ? Math.round(scored.reduce((a, b) => a + b, 0) / scored.length) : null,
-    unanswered: clients.filter((c) => (c.unansweredCount ?? 0) > 0).length,
+    unanswered: clientsWaitingOnUs(open).size,
   }
 }
 

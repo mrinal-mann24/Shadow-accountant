@@ -1,12 +1,12 @@
 import 'server-only'
 import type { AppUser } from '@/lib/auth/types'
 import { createAdminSupabase } from '@/lib/supabase/admin'
-import { loadScores, topReasons } from './clients'
+import { freshScore, loadScores, topReasons } from './clients'
 import { fetchAll } from './paginate'
 import { canAccessClient, scopedClientIds } from './scope'
 import type { ScoreHistoryItem, ScoreItem } from './types'
 
-/** Latest score per client in scope (optionally only `clientIds`). Unscored clients are left out. */
+/** Latest fresh score per client in scope (optionally only `clientIds`). Unscored or stale clients are left out. */
 export async function getClientScores(user: AppUser, clientIds?: string[]): Promise<ScoreItem[]> {
   const db = createAdminSupabase()
   const allowed = await scopedClientIds(db, user)
@@ -15,9 +15,11 @@ export async function getClientScores(user: AppUser, clientIds?: string[]): Prom
   else ids = allowed
   if (ids && ids.length === 0) return []
 
+  const now = new Date()
+  // Same freshness rule as loadScores (freshScore): a stale row reads as unscored on every path.
   const rows =
     ids === null
-      ? await fetchAll('getClientScores', (from, to) =>
+      ? (await fetchAll('getClientScores', (from, to) =>
           db
             .from('client_scores')
             .select(
@@ -25,8 +27,8 @@ export async function getClientScores(user: AppUser, clientIds?: string[]): Prom
             )
             .order('client_id')
             .range(from, to),
-        )
-      : [...(await loadScores(db, ids)).values()]
+        )).filter((r) => freshScore(r, now))
+      : [...(await loadScores(db, ids, now)).values()]
 
   return rows.map((r) => ({
     clientId: r.client_id,

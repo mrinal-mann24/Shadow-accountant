@@ -284,6 +284,16 @@ describe('scores', () => {
     expect((await getClientScores(admin)).map((s) => s.clientId)).toEqual(['c1', 'c2'])
     expect(await getClientScores(accNoVa)).toEqual([])
   })
+  it('leaves a stale score out on the admin path too (same freshness rule as loadScores)', async () => {
+    const stale = { ...fake.tables.client_scores[0], client_id: 'c3', va_id: null, computed_at: hoursAgo(24 * 5) }
+    fake.tables.client_scores.push(stale)
+    try {
+      expect((await getClientScores(admin)).map((s) => s.clientId)).toEqual(['c1', 'c2'])
+      expect((await getClientScores(admin, ['c3'])).map((s) => s.clientId)).toEqual([])
+    } finally {
+      fake.tables.client_scores.splice(fake.tables.client_scores.indexOf(stale), 1)
+    }
+  })
   it('returns history within the window only, in scope only', async () => {
     expect((await getScoreHistory(acc1, 'c1', 30)).map((h) => h.serviceScore)).toEqual([78])
     expect(await getScoreHistory(acc1, 'c2', 30)).toEqual([])

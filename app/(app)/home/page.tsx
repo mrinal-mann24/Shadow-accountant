@@ -30,6 +30,7 @@ import { listClients, listConversations, listDueFollowUps, listRecentActivity } 
 import { groupClients, subgroupCount } from '@/lib/data/client-groups'
 import { isWaitingOnUs } from '@/lib/data/waiting-side'
 import type { FollowUpView } from '@/lib/followups/types'
+import { withoutTestClients } from '@/lib/test-clients'
 
 export const metadata: Metadata = { title: 'Home' }
 export const dynamic = 'force-dynamic'
@@ -58,7 +59,7 @@ function KpiWord({ children }: { children: React.ReactNode }) {
 export default async function HomePage() {
   const user = await requireUser()
   const now = new Date()
-  const [clients, allClients, openTickets, activity, dueFollowUps] = await Promise.all([
+  const [scopedClients, scopedAllClients, scopedOpenTickets, activity, scopedDueFollowUps] = await Promise.all([
     listClients(user),
     // Every status, so the "My clients" count nests subgroups exactly as the Clients page does.
     listClients(user, { status: 'all' }),
@@ -66,6 +67,12 @@ export default async function HomePage() {
     listRecentActivity(user, { sinceHours: 24, limit: 40, clientOnly: true }),
     loadDueFollowUps(user, now),
   ])
+  // Test clients are not real work: left out of every Home count, the queue and the buckets (lib/test-clients.ts).
+  // They stay on the Tickets and Clients pages.
+  const clients = withoutTestClients(scopedClients, (c) => c.id)
+  const allClients = withoutTestClients(scopedAllClients, (c) => c.id)
+  const openTickets = withoutTestClients(scopedOpenTickets, (t) => t.clientId)
+  const dueFollowUps = scopedDueFollowUps ? withoutTestClients(scopedDueFollowUps, (f) => f.clientId) : null
   const buckets = new Map(await Promise.all(clients.map(async (c) => [c.id, await getClientBucket(c.id)] as const)))
   // Home works the team's own queue for this week: the client spoke last, inside the Home window. Everything else
   // (waiting on a client, our reply last, quiet for longer) stays on the Tickets page.
@@ -137,7 +144,7 @@ export default async function HomePage() {
         <KpiCard
           label="Unanswered"
           value={kpis.unanswered}
-          hint="Clients waiting for a reply"
+          hint={`Clients waiting for a reply, last ${HOME_WINDOW_DAYS} days`}
           alert={kpis.unanswered > 0}
           href="/tickets"
           className="anim-d4"

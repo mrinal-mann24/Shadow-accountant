@@ -458,7 +458,7 @@ export function FollowUpsPanel({
                   {[
                     kindLabel(f.kind),
                     closedLabel(f),
-                    f.resolvedBy ? (f.resolvedBy === 'ai' ? 'closed automatically' : `by ${f.resolvedBy}`) : null,
+                    f.resolvedBy ? (f.resolvedBy === 'ai' ? 'closed automatically' : f.resolvedBy.startsWith('ai:') ? `closed automatically (${f.resolvedBy.slice(3).trim()})` : `by ${f.resolvedBy}`) : null,
                     f.resolvedAt ? formatDateTime(f.resolvedAt) : null,
                   ]
                     .filter(Boolean)

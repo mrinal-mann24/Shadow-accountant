@@ -6,6 +6,7 @@ import { computeHomeKpis, sortTicketsBySlaLag } from '@/components/accountant/lo
 import { teamKpis } from '@/components/admin/kpis'
 import { needsYouNow } from '@/components/home/logic'
 import { ticketUrgency } from '@/components/tickets/logic'
+import { TEST_CLIENT_IDS } from '@/lib/test-clients'
 import { buildTeamOverview } from './admin'
 import type { ClientListItem, ConversationItem } from './types'
 
@@ -73,5 +74,62 @@ describe('SLA breached now: every screen counts the same tickets', () => {
     expect(kpi).toBe(1)
     expect(overview.accountants[0].slaBreachedOpen).toBe(1)
     expect(teamKpis(overview, [client('c1', 'va1')]).slaBreached).toBe(1)
+  })
+})
+
+describe('Unanswered: clients waiting for a reply, live from the tickets', () => {
+  const now = new Date('2026-11-26T08:00:00Z')
+  const vas = [
+    { va_id: 'va1', va_name: 'Asha', status: 'active' },
+    { va_id: 'va2', va_name: 'Ravi', status: 'active' },
+  ]
+  const testId = [...TEST_CLIENT_IDS][0]
+  const clients = [client('c1', 'va1'), client('c2', 'va1'), client('c3', 'va2'), client('c4', null as unknown as string), client(testId, 'va1')]
+  const unpaid = { period: '2026-11-01', quote: 'QT-1', paidAt: null }
+  const tickets = [
+    // Two tickets of one client waiting on us: one client.
+    ticket('c1-a', { clientId: 'c1' }),
+    ticket('c1-b', { clientId: 'c1' }),
+    // Our reply last: not waiting.
+    ticket('c2-replied', { clientId: 'c2', lastMessageDirection: 'outgoing' }),
+    // Unpaid bill, even after the client's "ok": the client's turn.
+    ticket('c3-bill', { clientId: 'c3', openedBy: 'outgoing', lastMessageDirection: 'incoming', bill: unpaid }),
+    // Unassigned client waiting: in the team total, on no accountant's card.
+    ticket('c4-waiting', { clientId: 'c4' }),
+    // Test client waiting: left out everywhere.
+    ticket('test-waiting', { clientId: testId }),
+  ]
+
+  it('counts distinct clients per accountant and in the team total, leaving out test clients', () => {
+    const o = buildTeamOverview(vas, clients, tickets)
+    const asha = o.accountants.find((a) => a.vaId === 'va1')!
+    const ravi = o.accountants.find((a) => a.vaId === 'va2')!
+    expect(asha.unansweredClients).toBe(1)
+    expect(ravi.unansweredClients).toBe(0)
+    expect(o.unansweredClients).toBe(2)
+    // The test client is not a client, a waiting ticket or a client waiting.
+    expect(asha.clientCount).toBe(2)
+    expect(asha.openTickets).toBe(2)
+    expect(o.unassignedClients).toBe(1)
+  })
+
+  it('Home KPI, Admin KPI and the Team cards agree on the same tickets', () => {
+    // Home: test clients filtered at the page, then its "waiting on us" set.
+    const homeTickets = needsYouNow(tickets.filter((t) => t.clientId !== testId), now)
+    const home = computeHomeKpis([], homeTickets).unanswered
+    const o = buildTeamOverview(vas, clients, tickets)
+    const admin = teamKpis(o, clients.filter((c) => c.id !== testId)).unansweredClients
+    expect(home).toBe(2)
+    expect(admin).toBe(2)
+    // Assigned clients' cards plus the one unassigned waiting client.
+    expect(o.accountants.reduce((s, a) => s + a.unansweredClients, 0) + 1).toBe(admin)
+  })
+
+  it('leaves test clients out of escalations and lowest health', () => {
+    const scored = { ...client(testId, 'va1'), serviceScore: 10 } as ClientListItem
+    const o = buildTeamOverview(vas, [scored], [ticket('esc', { clientId: testId, tag: 'escalation' })])
+    expect(o.escalations).toEqual([])
+    expect(o.lowestHealth).toEqual([])
+    expect(o.accountants[0].clientCount).toBe(0)
   })
 })

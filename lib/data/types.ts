@@ -200,7 +200,7 @@ export type AccountantWorkload = {
   openTickets: number
   openEscalations: number
   slaBreachedOpen: number
-  /** Clients whose latest score shows an unanswered client message. */
+  /** Clients with at least one open ticket waiting on us (clientsWaitingOnUs), live from the tickets. */
   unansweredClients: number
   avgServiceScore: number | null
 }
@@ -208,6 +208,8 @@ export type AccountantWorkload = {
 export type TeamOverview = {
   accountants: AccountantWorkload[]
   unassignedClients: number
+  /** Clients (assigned or not) with at least one open ticket waiting on us (clientsWaitingOnUs). Test clients left out. */
+  unansweredClients: number
   /** Open tickets tagged escalation, newest activity first. */
   escalations: ConversationItem[]
   /** Up to 10 scored clients with the lowest service score. */

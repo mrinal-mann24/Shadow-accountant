@@ -21,6 +21,7 @@ import {
   type VaConfig,
 } from './mapping'
 import { isActiveClient } from '@/lib/data/client-status'
+import { freshScore } from '@/lib/data/clients'
 
 /** Time of the last scheduled write run with no failed writes. Shown on Admin and Engineer; not a pull cursor. */
 export const CURSOR_KEY = 'hubspot_last_sync'
@@ -246,7 +247,7 @@ async function pushDeals(a: { write: boolean; hubspot: HubspotClient; db: Db; cl
   let openRows: { id: string; client_id: string; tag: string | null }[]
   const [vasRes, scoresRes] = await Promise.all([
     db.from('vas').select('va_id, va_name'),
-    db.from('client_scores').select('client_id, service_score').in('client_id', clientIds),
+    db.from('client_scores').select('client_id, service_score, computed_at').in('client_id', clientIds),
   ])
   // Push failures are partial errors, not fatal: the pull may already have written.
   try {
@@ -262,7 +263,11 @@ async function pushDeals(a: { write: boolean; hubspot: HubspotClient; db: Db; cl
     }
   }
   const vaName = new Map((vasRes.data ?? []).map((v) => [v.va_id, v.va_name]))
-  const score = new Map((scoresRes.data ?? []).map((s) => [s.client_id, s.service_score]))
+  // A stale score (the job no longer scores that client) is not pushed: same rule as the dashboard (freshScore).
+  const scoredAt = new Date()
+  const score = new Map(
+    (scoresRes.data ?? []).filter((s) => freshScore(s, scoredAt)).map((s) => [s.client_id, s.service_score]),
+  )
   const open = new Map<string, { tickets: number; escalations: number }>()
   for (const c of openRows) {
     const n = open.get(c.client_id) ?? { tickets: 0, escalations: 0 }

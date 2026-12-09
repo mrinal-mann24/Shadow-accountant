@@ -88,6 +88,21 @@ describe('computeHomeKpis', () => {
     expect(k).toEqual({ myClients: 3, openTickets: 2, slaBreached: 1, avgHealth: 71, unanswered: 1 })
   })
 
+  it('Unanswered is the distinct clients with a ticket waiting on us, not the score snapshot', () => {
+    const unpaid = { period: '2026-11-01', quote: 'QT-1', paidAt: null }
+    const k = computeHomeKpis(
+      // The score snapshot says c9 is unanswered: ignored, only tickets count.
+      [client({ id: 'c1' }), client({ id: 'c2' }), client({ id: 'c9', unansweredCount: 3 })],
+      [
+        ticket({ id: 't1', clientId: 'c1', lastMessageDirection: 'incoming' }),
+        ticket({ id: 't2', clientId: 'c1', lastMessageDirection: 'incoming' }),
+        ticket({ id: 't3', clientId: 'c2', lastMessageDirection: 'outgoing' }),
+        ticket({ id: 't4', clientId: 'c3', openedBy: 'outgoing', lastMessageDirection: 'incoming', bill: unpaid }),
+      ],
+    )
+    expect(k.unanswered).toBe(1)
+  })
+
   it('does not count a stored SLA breach once our team has replied', () => {
     const k = computeHomeKpis([], [ticket({ id: 't1', slaBreached: true, lastMessageDirection: 'outgoing' })])
     expect(k.slaBreached).toBe(0)

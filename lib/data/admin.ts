@@ -2,6 +2,7 @@ import 'server-only'
 import type { AppUser } from '@/lib/auth/types'
 import { createAdminSupabase } from '@/lib/supabase/admin'
 import { getTeamNumbers } from '@/lib/team'
+import { withoutTestClients } from '@/lib/test-clients'
 import { ESCALATION_TAG, listClients } from './clients'
 import { listConversations } from './conversations'
 import { fetchAll } from './paginate'
@@ -15,7 +16,7 @@ import type {
   TeamOverview,
 } from './types'
 import { summariseVerdicts } from './usage'
-import { isSlaBreachedNow, isWaitingOnUs } from './waiting-side'
+import { clientsWaitingOnUs, isSlaBreachedNow, isWaitingOnUs } from './waiting-side'
 
 export const PROCESSING_PENDING = 'pending'
 export const PROCESSING_FAILED = 'failed'
@@ -24,14 +25,21 @@ export const HUBSPOT_LAST_SYNC_KEY = 'hubspot_last_sync'
 
 type VaLite = { va_id: string; va_name: string; status: string | null }
 
-/** Pure aggregation behind getTeamOverview (exported for tests). Workload follows clients.va_id. */
+/**
+ * Pure aggregation behind getTeamOverview (exported for tests). Workload follows clients.va_id. Test clients are left
+ * out of every count here (lib/test-clients.ts), so the Team page, Admin totals and the agent's team overview skip them.
+ */
 export function buildTeamOverview(
   vas: VaLite[],
-  clients: ClientListItem[],
-  openTickets: ConversationItem[],
+  scopedClients: ClientListItem[],
+  scopedOpenTickets: ConversationItem[],
   hubspotLastSync: string | null = null,
 ): TeamOverview {
+  const clients = withoutTestClients(scopedClients, (c) => c.id)
+  const openTickets = withoutTestClients(scopedOpenTickets, (t) => t.clientId)
   const vaOfClient = new Map(clients.map((c) => [c.id, c.vaId]))
+  // Clients waiting for a reply, live from the tickets (same rule and tickets as the "waiting on us" counts).
+  const waitingClients = clientsWaitingOnUs(openTickets.filter((t) => vaOfClient.has(t.clientId)))
   const accountants: AccountantWorkload[] = vas.map((v) => {
     const mine = clients.filter((c) => c.vaId === v.va_id)
     const scored = mine.filter((c) => c.serviceScore !== null)
@@ -50,7 +58,7 @@ export function buildTeamOverview(
       openEscalations: myTickets.filter((t) => t.tag === ESCALATION_TAG).length,
       // Past SLA with the client still waiting: a breach our team has since answered is history, not load.
       slaBreachedOpen: myTickets.filter(isSlaBreachedNow).length,
-      unansweredClients: mine.filter((c) => (c.unansweredCount ?? 0) > 0).length,
+      unansweredClients: mine.filter((c) => waitingClients.has(c.id)).length,
       avgServiceScore: avg,
     }
   })
@@ -58,6 +66,7 @@ export function buildTeamOverview(
   return {
     accountants,
     unassignedClients: clients.filter((c) => !c.vaId).length,
+    unansweredClients: waitingClients.size,
     escalations: openTickets.filter((t) => t.tag === ESCALATION_TAG),
     lowestHealth: clients
       .filter((c) => c.serviceScore !== null)

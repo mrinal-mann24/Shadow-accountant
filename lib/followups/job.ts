@@ -16,7 +16,18 @@ import { isAutoTouchText } from '@/lib/touches/templates'
 import type { DeliveryTarget, NotificationKind, ResolveUser, TeamsConnector, TeamsStore } from '@/lib/teams/types'
 import { defaultDocumentDue, isBusinessDay, istDate, resolveDue } from './dates'
 import { createFollowUpAI } from './extract'
-import { isAckOnly, isHoldingReply, mightBeRepeatAsk, mightBeTeamFollowUp, mightGiveEta } from './prefilter'
+import { CONFIRM_RESOLVED_BY, confirmationContext, fileReplyRequest, planConfirmation, type CloseEntry } from './confirm'
+import { sameItem } from './dedupe'
+import {
+  isAckOnly,
+  isBareConfirmation,
+  isClientConfirmation,
+  isHoldingReply,
+  looksLikeMeetingNotes,
+  mightBeRepeatAsk,
+  mightBeTeamFollowUp,
+  mightGiveEta,
+} from './prefilter'
 import { followUpViews, supabaseFollowUpStore } from './store'
 import {
   followUpCycle,
@@ -29,6 +40,7 @@ import {
   type FollowUpRow,
   type FollowUpStore,
   type FollowUpView,
+  type DeliveryEvidence,
   type NewFollowUp,
   type OpenItem,
   type ScanMessage,
@@ -76,8 +88,7 @@ export const CHASE_EVERY_BUSINESS_MINUTES = 2 * 9 * 60
 export const HISTORY_MS = 24 * 60 * 60_000
 /** Cards sent at most per run. The rest wait for the next run. */
 export const MAX_SENDS_PER_RUN = 25
-/** Word overlap (Jaccard) from which two items of the same kind and client count as the same item. */
-export const DUPLICATE_SIMILARITY = 0.6
+export { DUPLICATE_SIMILARITY, SAME_CONVERSATION_SIMILARITY } from './dedupe'
 
 export const NO_CHANNELS_NOTE = 'Nobody has opened the Shadow chat in Teams yet (and no channels are linked): no follow-up cards were sent.'
 export const NO_CONNECTOR_NOTE = 'Teams bot env is not set: no follow-up cards were sent (statuses still updated).'
@@ -105,7 +116,7 @@ type ScanItem = { type: 'message'; at: number; m: NewMessage } | { type: 'upload
  * An open (or missed) item, the time of its source message (-Infinity when unknown) and the source message id.
  * Evidence resolves it only when it is later than sourceMs.
  */
-type OpenEntry = { item: OpenItem; sourceMs: number; sourceMessageId: string; dueAt: string | null }
+type OpenEntry = { item: OpenItem; sourceMs: number; sourceMessageId: string; dueAt: string | null; conversationId: string | null }
 
 export type ClientScan = {
   client: string
@@ -119,6 +130,8 @@ export type ClientScan = {
   merged: number
   /** Open document requests whose due date was moved to an ETA from a client or team message. */
   etas?: number
+  /** Items closed on a client's confirmation ("Done", "Email sent"), by the rule or the model. Counted in resolved too. */
+  confirmed?: number
   /** Items skipped after failing on two runs, as 'message <id>' or 'upload <id>'. */
   skipped?: string[]
   /** Dry run: messages the prefilter would send to the model. */
@@ -151,39 +164,8 @@ export function inBusinessHours(now: Date, tz: string): boolean {
   return businessMinutesBetween(now, new Date(now.getTime() + 1), tz) > 0
 }
 
-// ---------------------------------------------------------------- duplicate items (pure, exported for tests)
-
-/** Words that carry no meaning for "is this the same item" (articles, politeness, generic verbs). */
-const FILLER = new Set([
-  'a', 'an', 'the', 'of', 'for', 'to', 'and', 'or', 'on', 'in', 'at', 'by', 'with', 'from', 'as', 'is', 'are', 'be',
-  'this', 'that', 'these', 'those', 'it', 'its', 'our', 'your', 'my', 'me', 'us', 'we', 'you', 'i', 'him', 'her',
-  'them', 'their', 'please', 'pls', 'plz', 'kindly', 'sir', 'mam', 'maam', 'madam', 'ji', 'share', 'send', 'provide',
-  'give', 'upload', 'forward', 'submit', 'get', 'prepare', 'shared', 'sent', 'copy', 'copies', 'will', 'shall',
-  'all', 'any', 'some', 'details', 'detail', 'related', 'regarding', 'kar', 'ka', 'ki', 'ke', 'do', 'de',
-])
-
-/** Lowercase, punctuation and extra spaces removed, filler words dropped. */
-export function normaliseItem(item: string): string {
-  return item
-    .toLowerCase()
-    .replace(/[^\p{L}\p{N}&\s]/gu, ' ')
-    .split(/\s+/)
-    .filter((w) => w && !FILLER.has(w))
-    .join(' ')
-}
-
-/** Same normalised text, or a word overlap (Jaccard) of DUPLICATE_SIMILARITY or more. */
-export function sameItem(a: string, b: string): boolean {
-  const x = normaliseItem(a)
-  const y = normaliseItem(b)
-  if (!x || !y) return a.trim().toLowerCase() === b.trim().toLowerCase()
-  if (x === y) return true
-  const A = new Set(x.split(' '))
-  const B = new Set(y.split(' '))
-  let common = 0
-  for (const w of A) if (B.has(w)) common++
-  return common / (A.size + B.size - common) >= DUPLICATE_SIMILARITY
-}
+// Duplicate items: ./dedupe.ts (pure), re-exported for the tests.
+export { normaliseItem, sameItem } from './dedupe'
 
 // ---------------------------------------------------------------- scan state helpers
 
@@ -212,7 +194,11 @@ function pruneSeen(seen: Record<string, string>, uploadsWm: string | undefined, 
 }
 
 function toOpenItem(r: FollowUpRow): OpenItem {
-  return { id: r.id, kind: r.kind, item: r.item, created_at: r.created_at }
+  return { id: r.id, kind: r.kind, item: r.item, created_at: r.created_at, conversation_id: r.conversation_id }
+}
+
+function toEntry(r: FollowUpRow, sourceMs: number): OpenEntry {
+  return { item: toOpenItem(r), sourceMs, sourceMessageId: r.source_message_id, dueAt: r.due_at, conversationId: r.conversation_id }
 }
 
 /** Message time of a message (created_at when the message time is unreadable). */
@@ -351,7 +337,7 @@ async function runJob(
         const open: OpenEntry[] = (await store.open(c.client_id))
           // A missed promise or document can still be delivered late; a repeat ask is answered only while open.
           .filter((r) => r.status === 'open' || (r.status === 'missed' && r.kind !== 'repeat_ask'))
-          .map((r) => ({ item: toOpenItem(r), sourceMs: r.source_at ? ms(r.source_at) : -Infinity, sourceMessageId: r.source_message_id, dueAt: r.due_at }))
+          .map((r) => toEntry(r, r.source_at ? ms(r.source_at) : -Infinity))
         const ctx: ScanCtx = { store, ai, team, clientId: c.client_id, open, scan, result }
         const failures: Record<string, number> = { ...(before.failures ?? {}) }
         const doneMessages = new Set<string>()
@@ -465,13 +451,15 @@ async function resolveDone(
   ids: string[],
   among: OpenEntry[],
   by: { at: string; resolved_message_id?: string; resolved_upload_id?: string },
-): Promise<void> {
+  resolvedBy = 'ai',
+): Promise<number> {
+  let n = 0
   const allowed = new Set(among.map((e) => e.item.id))
   for (const id of new Set(ids)) {
     if (!allowed.has(id)) continue // the model may only resolve the items it was shown
     await ctx.store.resolve(id, {
       status: 'done',
-      resolved_by: 'ai',
+      resolved_by: resolvedBy,
       resolved_message_id: by.resolved_message_id ?? null,
       resolved_upload_id: by.resolved_upload_id ?? null,
       at: by.at,
@@ -480,16 +468,19 @@ async function resolveDone(
     if (at >= 0) ctx.open.splice(at, 1)
     ctx.scan.resolved++
     ctx.result.written++
+    n++
   }
+  return n
 }
 
 async function insertItem(ctx: ScanCtx, row: NewFollowUp, sourceMs: number): Promise<void> {
   const item = row.item.trim()
   if (!item) return
-  if (
-    row.kind !== 'repeat_ask' &&
-    ctx.open.some((e) => e.item.kind === row.kind && e.sourceMessageId !== row.source_message_id && sameItem(e.item.item, item))
-  ) {
+  // Same conversation: paraphrases of one ask need less word overlap. Documents also match a shorter ask inside a
+  // longer one ("Purchase invoices" and "Purchase invoices August to December"). See ./dedupe.ts.
+  const same = (e: OpenEntry) =>
+    sameItem(e.item.item, item, { sameConversation: !!row.conversation_id && e.conversationId === row.conversation_id, subset: row.kind === 'document' })
+  if (row.kind !== 'repeat_ask' && ctx.open.some((e) => e.item.kind === row.kind && e.sourceMessageId !== row.source_message_id && same(e))) {
     ctx.scan.merged++ // the same promise or document asked again in another message: keep the first one
     return
   }
@@ -497,14 +488,18 @@ async function insertItem(ctx: ScanCtx, row: NewFollowUp, sourceMs: number): Pro
   if (!saved) return // duplicate (source_message_id, kind, item): found by an earlier run
   ctx.scan.inserted++
   ctx.result.written++
-  if (saved.status === 'open') ctx.open.push({ item: toOpenItem(saved), sourceMs, sourceMessageId: saved.source_message_id, dueAt: saved.due_at })
+  if (saved.status === 'open') ctx.open.push(toEntry(saved, sourceMs))
 }
 
 async function scanMessage(ctx: ScanCtx, m: NewMessage): Promise<void> {
   const body = (m.body ?? '').trim()
-  // An empty body or an acknowledgement ("Ok sir", "Thanks") delivers, answers and promises nothing: no model call.
-  if (!body || isAckOnly(body)) return
+  if (!body) return
   const dir = effectiveDirection(m, ctx.team)
+  // A client's "Done", "Sent", "Received" is a confirmation, checked before the acknowledgement drop
+  // (specs/followups-closing.md). Any other acknowledgement ("Ok sir", "Thanks") delivers, answers and promises
+  // nothing: no model call.
+  const confirms = dir === 'incoming' && isClientConfirmation(body)
+  if (!confirms && isAckOnly(body)) return
   // Our automatic touch (first touch or holding reply) coming back through va-bot: it answers, delivers and promises
   // nothing, so it neither resolves nor creates a follow-up. No model call.
   if (dir === 'outgoing' && isAutoTouchText(body)) return
@@ -546,7 +541,10 @@ async function scanMessage(ctx: ScanCtx, m: NewMessage): Promise<void> {
 
     if (mightBeTeamFollowUp(body)) {
       const context = await ctx.store.contextBefore(ctx.clientId, m.message_timestamp, TEAM_CONTEXT)
-      const found = await ctx.ai.team(msg, context, istDate(m.message_timestamp))
+      // Pasted minutes: their action items are our own work; only lines addressed to the client are requests.
+      const found = looksLikeMeetingNotes(body)
+        ? await ctx.ai.team(msg, context, istDate(m.message_timestamp), { meetingNotes: true })
+        : await ctx.ai.team(msg, context, istDate(m.message_timestamp))
       const base = { client_id: ctx.clientId, conversation_id: m.conversation_id, source_message_id: m.message_id }
       for (const p of found.promises) {
         await insertItem(ctx, { ...base, kind: 'promise', item: p.item, due_at: resolveDue(p.due_date, p.due_time, m.message_timestamp) }, atMs)
@@ -563,7 +561,12 @@ async function scanMessage(ctx: ScanCtx, m: NewMessage): Promise<void> {
     return
   }
 
-  const docs = openOf(ctx, 'document', atMs)
+  // "Done", "Shared already", "Email sent": close what the client confirms, read with the request it answers.
+  const checked = confirms ? await closeOnConfirmation(ctx, m, body, atMs, by) : new Set<string>()
+  // A bare confirmation or an acknowledgement holds nothing more (no document named, no ask, no date).
+  if (isAckOnly(body) || isBareConfirmation(body)) return
+
+  const docs = openOf(ctx, 'document', atMs).filter((e) => !checked.has(e.item.id))
   if (docs.length) {
     const check = await ctx.ai.delivered(evidence, docs.map((e) => e.item))
     await resolveDone(ctx, check.delivered_ids, docs, by)
@@ -618,8 +621,48 @@ async function scanUpload(ctx: ScanCtx, u: NewUpload): Promise<void> {
   const teamFile = !isClientFile({ sender_phone: u.sender_phone }, ctx.team)
   const targets = openOf(ctx, teamFile ? 'promise' : 'document', ms(u.uploaded_at))
   if (!targets.length) return
-  const check = await ctx.ai.delivered({ kind: 'file', text: u.file_name, at: u.uploaded_at }, targets.map((e) => e.item))
+  const evidence: DeliveryEvidence = { kind: 'file', text: u.file_name, at: u.uploaded_at }
+  if (!teamFile) {
+    // A client file right after our request ("can you share the Tally backup?" then "1234 (2).zip") is read with that
+    // request, so a generic name can still deliver it (specs/followups-closing.md).
+    const context = await ctx.store.contextBefore(ctx.clientId, u.uploaded_at, CLIENT_CONTEXT)
+    const requestId = fileReplyRequest(context, targets.map(closeEntry))
+    if (requestId) evidence.context = confirmationContext(context, requestId)
+  }
+  const check = await ctx.ai.delivered(evidence, targets.map((e) => e.item))
   await resolveDone(ctx, check.delivered_ids, targets, { at: u.uploaded_at, resolved_upload_id: u.upload_id })
+}
+
+function closeEntry(e: OpenEntry): CloseEntry {
+  return { id: e.item.id, kind: e.item.kind, conversationId: e.conversationId, sourceMessageId: e.sourceMessageId, sourceMs: e.sourceMs }
+}
+
+/**
+ * A client's confirmation ("Done", "Sent", "Shared already", "Email sent", "Received, thanks"): closes the open
+ * documents (and promises) it refers to, by the rule (one document, bare confirmation) or by the model with the
+ * request it answers (./confirm.ts). Returns the ids it looked at, so the plain delivery check skips them.
+ */
+async function closeOnConfirmation(
+  ctx: ScanCtx,
+  m: NewMessage,
+  body: string,
+  atMs: number,
+  by: { at: string; resolved_message_id: string },
+): Promise<Set<string>> {
+  const entries = ctx.open.filter((e) => e.item.kind !== 'repeat_ask' && e.sourceMs < atMs)
+  if (!entries.length) return new Set()
+  const context = await ctx.store.contextBefore(ctx.clientId, m.message_timestamp, CLIENT_CONTEXT)
+  const plan = planConfirmation({ body, conversationId: m.conversation_id, atMs, entries: entries.map(closeEntry), context })
+  if (plan.path === 'none') return new Set()
+  const targets = entries.filter((e) => plan.ids.includes(e.item.id))
+  let ids = plan.ids
+  if (plan.path === 'ai') {
+    const evidence: DeliveryEvidence = { kind: 'message', text: body, at: m.message_timestamp, from: 'client', context: confirmationContext(context, plan.requestId) }
+    ids = (await ctx.ai.delivered(evidence, targets.map((e) => e.item))).delivered_ids
+  }
+  const n = await resolveDone(ctx, ids, targets, by, CONFIRM_RESOLVED_BY)
+  if (n) ctx.scan.confirmed = (ctx.scan.confirmed ?? 0) + n
+  return new Set(plan.ids)
 }
 
 // ---------------------------------------------------------------- alerts

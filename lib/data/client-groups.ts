@@ -34,6 +34,10 @@ export type ClientGroup = {
   openTickets: number
   openEscalations: number
   lastMessageAt: string | null
+  /**
+   * From the daily score snapshot (client_scores.unanswered_count), not the live ticket rule (clientsWaitingOnUs):
+   * the Clients page does not load tickets. Home, Team and the client page use the live rule.
+   */
   waitingForReply: boolean
 }
 

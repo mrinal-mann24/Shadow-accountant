@@ -84,7 +84,7 @@ export function AccountantCard({ a, index, teamOpenTickets }: { a: AccountantWor
       <div className="flex flex-wrap gap-x-3 gap-y-1 text-xs">
         <Mini value={a.openEscalations} label="escalations" className={a.openEscalations > 0 ? 'text-destructive' : undefined} />
         <Mini value={a.slaBreachedOpen} label="past SLA" className={a.slaBreachedOpen > 0 ? 'text-warning' : undefined} />
-        <Mini value={a.unansweredClients} label="waiting" />
+        <Mini value={a.unansweredClients} label={a.unansweredClients === 1 ? 'client waiting' : 'clients waiting'} />
       </div>
     </article>
   )

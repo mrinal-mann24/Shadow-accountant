@@ -160,9 +160,9 @@ export function createFollowUpAI(deps: { model?: LanguageModel; call?: ObjectCal
   }
 
   return {
-    async team(msg, context, today): Promise<TeamExtraction> {
+    async team(msg, context, today, options): Promise<TeamExtraction> {
       if (!msg.body?.trim()) return { promises: [], document_requests: [] }
-      const prompt = buildTeamPrompt(masked(msg), context.map(masked), today)
+      const prompt = buildTeamPrompt(masked(msg), context.map(masked), today, options)
       const out = await ask(teamSchema, 'follow_up_team', TEAM_SYSTEM_PROMPT, prompt)
       return {
         promises: dedupeItems(out.promises).map((p) => ({
@@ -188,7 +188,10 @@ export function createFollowUpAI(deps: { model?: LanguageModel; call?: ObjectCal
 
     async delivered(evidence, open): Promise<DeliveryCheck> {
       if (!open.length || !evidence.text?.trim()) return { delivered_ids: [] }
-      const prompt = buildDeliveryPrompt({ ...evidence, text: maskCredentials(evidence.text) }, open.map(maskedOpen))
+      const prompt = buildDeliveryPrompt(
+        { ...evidence, text: maskCredentials(evidence.text), ...(evidence.context ? { context: evidence.context.map(masked) } : {}) },
+        open.map(maskedOpen),
+      )
       const out = await ask(deliverySchema, 'follow_up_delivery', DELIVERY_SYSTEM_PROMPT, prompt)
       const ids = new Set(open.map((o) => o.id))
       return { delivered_ids: [...new Set(out.delivered_ids)].filter((id) => ids.has(id)) }

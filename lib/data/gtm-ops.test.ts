@@ -32,7 +32,7 @@ beforeEach(() => {
       { va_id: 'va2', va_name: 'Ravi', status: 'active' },
       { va_id: 'va3', va_name: 'Old Hand', status: 'inactive' },
     ],
-    client_scores: [{ client_id: C1, va_id: 'va1', service_score: 82, mood_score: 70, computed_at: '2026-12-07T01:00:00Z' }],
+    client_scores: [{ client_id: C1, va_id: 'va1', service_score: 82, mood_score: 70, computed_at: new Date(Date.now() - 3 * 3_600_000).toISOString() /* fresh: screens hide scores older than 36 h */ }],
     settings: [],
   }
   state.fail = null

@@ -11,6 +11,9 @@
 //   3. resolve open or missed items: a later team message or team file delivers a promise; a later client file or
 //             message delivers a document request; a later team reply that is not an acknowledgement or a holding
 //             reply answers a repeat ask. "Later" means after the source message time, by message time.
+//             A client's confirmation ("Done", "Email sent", "Shared already") closes the items of its conversation or
+//             of the last team request, by a rule (one document, bare confirmation) or by the model with that request
+//             as context (confirm.ts, specs/followups-closing.md). Duplicates: dedupe.ts.
 //      eta    a client or team message with a date for open document requests ("will send by Friday", "As
 //             discussed, you'll share it by 10th") moves their due_at to that date (store.extend). The WhatsApp
 //             reminders (lib/touches/nudge-plan.ts) wait until then (4 Dec 2026).
@@ -75,14 +78,21 @@ export type ClientExtraction = {
 /** Delivery check: which open items does this later message or file satisfy. */
 export type DeliveryCheck = { delivered_ids: string[] }
 
-/** The later message or file a delivery check reads. */
-export type DeliveryEvidence = { kind: 'message' | 'file'; text: string; at: string; from?: 'team' | 'client' }
+/**
+ * The later message or file a delivery check reads. `context`: the chat it replies to, oldest first (our request and
+ * what came after it), given for a client's confirmation ("Done", "Email sent") and for a client file sent right
+ * after our request, so the model can tell what "Done" or "1234.zip" delivers (specs/followups-closing.md).
+ */
+export type DeliveryEvidence = { kind: 'message' | 'file'; text: string; at: string; from?: 'team' | 'client'; context?: ScanMessage[] }
+
+/** Options for the team extraction. `meetingNotes`: the message looks like pasted minutes (prefilter looksLikeMeetingNotes). */
+export type TeamOptions = { meetingNotes?: boolean }
 
 /** ETA check: the date (YYYY-MM-DD, IST) by which the client will send open document requests. */
 export type EtaCheck = { etas: { id: string; due_date: string }[] }
 
 export interface FollowUpAI {
-  team(msg: ScanMessage, context: ScanMessage[], today: string): Promise<TeamExtraction>
+  team(msg: ScanMessage, context: ScanMessage[], today: string, options?: TeamOptions): Promise<TeamExtraction>
   client(msg: ScanMessage, context: ScanMessage[], open: OpenItem[]): Promise<ClientExtraction>
   /**
    * `evidence` is a message body or a file name (+ caption). Returns ids from `open` it delivers, or []. `from: 'team'`
@@ -96,7 +106,8 @@ export interface FollowUpAI {
   eta(msg: ScanMessage, context: ScanMessage[], open: OpenItem[], today: string): Promise<EtaCheck>
 }
 
-export type OpenItem = { id: string; kind: FollowUpKind; item: string; created_at: string }
+/** `conversation_id` is kept for the closing and duplicate rules; it is never shown to the model. */
+export type OpenItem = { id: string; kind: FollowUpKind; item: string; created_at: string; conversation_id?: string | null }
 
 // ---------------------------------------------------------------- store.ts (service role, jobs only)
 

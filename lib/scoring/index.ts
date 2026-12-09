@@ -22,6 +22,10 @@
 //   mood      = 0.8 * toneAvg + 0.2 * thanks when there are incoming messages, else toneAvg.
 //   No tones and no incoming messages gives the default 70.
 //
+// NO DATA
+//   A client with no messages at all in the window (incoming or outgoing) is not scored: noData is true and the job
+//   writes no score and no history for it (an empty window used to read as a perfect 100).
+//
 // prev / delta: prev comes from the existing client_scores row (see pickPrev), delta = score - prev.
 // top_reasons: up to 3 short reasons for the biggest negative contributors, grouped by kind.
 import { clientReplyIntent } from '@/lib/council/reply-intent'
@@ -89,6 +93,8 @@ export type HealthScoreResult = {
   top_reasons: string[]
   /** Per weight key: how many events and the decayed points they added. For dry-run review. */
   contributions: Contribution[]
+  /** No messages (incoming or outgoing) in the window: the client is not scored and nothing is written for it. */
+  noData: boolean
 }
 
 function clamp(n: number, lo: number, hi: number): number {
@@ -243,6 +249,7 @@ export function computeHealthScore(input: {
     worst_lag_minutes: metrics.worstLagMin ?? (ownWorstLag === null ? null : Math.round(ownWorstLag)),
     top_reasons,
     contributions,
+    noData: metrics.incomingCount + metrics.outgoingCount === 0,
   }
 }
 

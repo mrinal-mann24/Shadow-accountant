@@ -32,6 +32,18 @@ export function isWaitingOnUs(t: TurnFields): boolean {
 }
 
 /**
+ * Clients waiting for a reply: the distinct clients with at least one ticket waiting on us (isWaitingOnUs). Two waiting
+ * tickets of one client count once. Live (read from the tickets), unlike client_scores.unanswered_count, the daily
+ * snapshot. Every "Unanswered" / "clients waiting for a reply" count uses this over the same tickets as the screen's
+ * "waiting on us" count (Home: its 7-day window; Team and Admin: every open ticket). Use `.size` for the count.
+ */
+export function clientsWaitingOnUs(tickets: readonly (TurnFields & { clientId: string })[]): Set<string> {
+  const ids = new Set<string>()
+  for (const t of tickets) if (isWaitingOnUs(t)) ids.add(t.clientId)
+  return ids
+}
+
+/**
  * SLA breached now: the stored flag is set and the client is still waiting on us. conversations.sla_breached is a
  * history flag: the ticket council sets it once the client has waited past the SLA, and nothing clears it when our team
  * replies (only an unpaid bill ticket gets it cleared).

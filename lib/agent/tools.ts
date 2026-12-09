@@ -27,9 +27,10 @@ import type {
   MessageItem,
   TeamOverview,
 } from '@/lib/data/types'
-import { isSlaBreachedNow } from '@/lib/data/waiting-side'
+import { clientsWaitingOnUs, isSlaBreachedNow, isWaitingOnUs } from '@/lib/data/waiting-side'
 import type { FollowUpView } from '@/lib/followups/types'
 import { effectiveDirection, getTeamNumbers, normalizePhone } from '@/lib/team'
+import { isTestClient } from '@/lib/test-clients'
 import {
   clientLabel,
   fileLabel,
@@ -450,13 +451,13 @@ export function createChatTools(ctx: Ctx) {
 
   const clientsOverview = tool({
     description:
-      'Overview of the clients the user may see (or one accountant\'s clients): health score, mood, open tickets and escalations, clients waiting for a reply and for how long, last message. Use for "my clients", "which clients need attention", "lowest health", "who is waiting".',
+      'Overview of the clients the user may see (or one accountant\'s clients): health score, mood, open tickets and escalations, tickets waiting on our reply (the client wrote last), clients waiting for a reply, longest wait, last message. Use for "my clients", "which clients need attention", "lowest health", "who is waiting".',
     inputSchema: z.object({
       accountant: z.string().max(100).optional().describe('Accountant name or part of it. Leave out for all clients the user may see.'),
       sortBy: z
         .enum(['attention', 'health', 'tickets', 'waiting', 'name'])
         .optional()
-        .describe('attention (default): waiting clients, escalations and low health first; health: lowest score first; tickets: most open tickets first; waiting: longest wait first.'),
+        .describe('attention (default): clients with tickets waiting on us, escalations and low health first; health: lowest score first; tickets: most open tickets first; waiting: longest wait first.'),
       includeInactive: z.boolean().optional().describe('Also list inactive clients. Default false.'),
     }),
     execute: async ({ accountant, sortBy, includeInactive }) => {
@@ -466,11 +467,24 @@ export function createChatTools(ctx: Ctx) {
         const known = [...new Set(scope.clients.map((c) => c.accountant).filter((a): a is string => !!a))].sort()
         return { items: [], error: `No clients found for accountant "${accountant ?? ''}".`, accountants: known }
       }
-      const rows = (await deps.listClients(user, { status: includeInactive ? 'all' : 'active' })).filter((c) => allowed.has(c.id))
+      // One read of the open tickets (not one per client): "waiting for a reply" is live from the tickets, the same
+      // rule as Home and the Team page (isWaitingOnUs), not the daily score snapshot.
+      const [listed, openTickets] = await Promise.all([
+        deps.listClients(user, { status: includeInactive ? 'all' : 'active' }),
+        deps.listConversations(user, { status: 'open' }),
+      ])
+      // Test clients are not real work: left out of the list and the totals, same as Home and the Team page.
+      const rows = listed.filter((c) => allowed.has(c.id) && !isTestClient(c.id))
+      const shownIds = new Set(rows.map((c) => c.id))
+      const waitingTickets = new Map<string, number>()
+      for (const t of openTickets) {
+        if (shownIds.has(t.clientId) && isWaitingOnUs(t)) waitingTickets.set(t.clientId, (waitingTickets.get(t.clientId) ?? 0) + 1)
+      }
+      const waitingOf = (c: ClientListItem) => waitingTickets.get(c.id) ?? 0
       const score = (v: number | null) => (v === null ? 101 : v)
       const order: Record<string, (a: ClientListItem, b: ClientListItem) => number> = {
         attention: (a, b) =>
-          (b.unansweredCount ?? 0) - (a.unansweredCount ?? 0) ||
+          waitingOf(b) - waitingOf(a) ||
           b.openEscalations - a.openEscalations ||
           score(a.serviceScore) - score(b.serviceScore) ||
           b.openTickets - a.openTickets,
@@ -494,7 +508,7 @@ export function createChatTools(ctx: Ctx) {
           moodScore: c.moodScore,
           openTickets: c.openTickets,
           openEscalations: c.openEscalations,
-          unansweredMessages: c.unansweredCount,
+          ticketsWaitingOnUs: waitingOf(c),
           longestWaitMinutes: c.worstLagMinutes,
           lastMessageAt: c.lastMessageAt,
           scoredAt: c.scoreComputedAt,
@@ -506,7 +520,7 @@ export function createChatTools(ctx: Ctx) {
         totals: {
           openTickets: rows.reduce((s, c) => s + c.openTickets, 0),
           openEscalations: rows.reduce((s, c) => s + c.openEscalations, 0),
-          clientsWaitingForReply: rows.filter((c) => (c.unansweredCount ?? 0) > 0).length,
+          clientsWaitingForReply: clientsWaitingOnUs(openTickets.filter((t) => shownIds.has(t.clientId))).size,
           averageServiceScore: scored.length ? Math.round(scored.reduce((s, c) => s + (c.serviceScore ?? 0), 0) / scored.length) : null,
           notScoredYet: rows.length - scored.length,
         },
@@ -685,7 +699,7 @@ export function createChatTools(ctx: Ctx) {
   if ((user.role === 'admin' || user.role === 'engineer') && !user.viewingAs && !scope.fixedClientId) {
     const teamOverview = tool({
       description:
-        'Each accountant\'s workload: clients, tickets waiting on our reply, escalations, SLA breaches, clients waiting for a reply and average health; plus unassigned clients, open escalation tickets and the lowest-health clients. Admin and Engineer only.',
+        'Each accountant\'s workload: clients, tickets waiting on our reply, escalations, SLA breaches, clients waiting for a reply (a ticket waiting on us) and average health; plus unassigned clients, the team total of clients waiting for a reply, open escalation tickets and the lowest-health clients. Test clients are left out. Admin and Engineer only.',
       inputSchema: z.object({}),
       execute: async () => {
         const t = await deps.getTeamOverview(user)
@@ -709,6 +723,7 @@ export function createChatTools(ctx: Ctx) {
             averageServiceScore: a.avgServiceScore,
           })),
           unassignedClients: t.unassignedClients,
+          clientsWaitingForReply: t.unansweredClients,
           openEscalations: escalations,
           lowestHealth,
           hubspotLastSync: t.hubspotLastSync,

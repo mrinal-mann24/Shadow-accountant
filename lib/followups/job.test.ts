@@ -508,9 +508,11 @@ describe('documents', () => {
     e.store.uploads.push(upload('u9', '2026-11-17T12:00:00', { name: 'HDFC Oct.pdf' }))
     e.ai.delivered.mockResolvedValue({ delivered_ids: ['fu1', 'not-shown'] })
     await run(e, { now: new Date(ist('2026-11-17T12:05:00')) })
-    expect(e.ai.delivered).toHaveBeenCalledWith({ kind: 'file', text: 'HDFC Oct.pdf', at: ist('2026-11-17T12:00:00') }, [
-      expect.objectContaining({ id: 'fu1', kind: 'document' }),
-    ])
+    // A client file after our request is read with that request (specs/followups-closing.md).
+    expect(e.ai.delivered).toHaveBeenCalledWith(
+      { kind: 'file', text: 'HDFC Oct.pdf', at: ist('2026-11-17T12:00:00'), context: [expect.objectContaining({ message_id: 'd1' })] },
+      [expect.objectContaining({ id: 'fu1', kind: 'document' })],
+    )
     expect(e.store.rows[0]).toMatchObject({ status: 'done', resolved_upload_id: 'u9' })
     expect(e.store.resolve).toHaveBeenCalledTimes(1) // an id the model was not shown is ignored
   })
@@ -1216,5 +1218,103 @@ describe('automatic touches (specs/touches-v1.md)', () => {
     const e = env({ store: fakeStore({ messages: [touch('t1', '2026-11-18T11:00:00', FIRST_TOUCH_OFFICE.data)] }) })
     const res = await run(e, { write: false })
     expect(res.details).toMatchObject({ scan: [{ clientId: 'c1', candidates: [] }, { clientId: 'c2', candidates: [] }] })
+  })
+})
+
+describe('client confirmations close follow-ups (specs/followups-closing.md)', () => {
+  // Monday 16 Nov 2026. Conversation k1 is the council thread of the request.
+  const inK1 = (m: Msg, conv: string | null = 'k1'): Msg => ({ ...m, conversation_id: conv })
+  const request = inK1(msg('d1', '2026-11-16T11:00:00', { team: true, body: 'Please share the October bank statement' }))
+  const docsAI = (...items: string[]) =>
+    fakeAI({ team: async () => ({ promises: [], document_requests: items.map((item) => ({ item })) }) })
+  const later = (local: string) => ({ now: new Date(ist(local)) })
+
+  it('"Done" to a single request closes it by the rule: no model call, resolved_by marks the confirmation', async () => {
+    const e = env({ store: fakeStore({ messages: [request], clients: [CLIENTS[0]] }), ai: docsAI('October bank statement') })
+    await run(e, later('2026-11-16T11:30:00'))
+    e.store.messages.push(inK1(msg('c1', '2026-11-16T12:00:00', { body: 'Done' })))
+    await run(e, later('2026-11-16T12:05:00'))
+    expect(e.ai.delivered).not.toHaveBeenCalled()
+    expect(e.store.rows[0]).toMatchObject({ status: 'done', resolved_by: 'ai: client confirmed', resolved_message_id: 'c1' })
+    expect((await run(e, later('2026-11-16T12:20:00'))).details).toMatchObject({ scan: [{ resolved: 0 }] })
+  })
+
+  it('"Done?", "Not yet" and "Will send tomorrow" never close it', async () => {
+    const e = env({ store: fakeStore({ messages: [request], clients: [CLIENTS[0]] }), ai: docsAI('October bank statement') })
+    await run(e, later('2026-11-16T11:30:00'))
+    for (const [id, body] of [['q1', 'Done?'], ['q2', 'Not yet sir'], ['q3', 'Will send tomorrow']]) {
+      e.store.messages.push(inK1(msg(id, '2026-11-16T12:00:00', { body })))
+    }
+    await run(e, later('2026-11-16T12:05:00'))
+    expect(e.store.rows[0].status).toBe('open')
+    // The plain delivery check (no confirmation context) still reads them; the model says no.
+    for (const call of e.ai.delivered.mock.calls) expect(call[0]).not.toHaveProperty('context')
+  })
+
+  it('"Done" in another conversation closes nothing and calls no model', async () => {
+    const e = env({ store: fakeStore({ messages: [request], clients: [CLIENTS[0]] }), ai: docsAI('October bank statement') })
+    await run(e, later('2026-11-16T11:30:00'))
+    e.store.messages.push(inK1(msg('t2', '2026-11-16T11:40:00', { team: true, body: 'Please confirm once the fee is paid' }), 'k2'))
+    e.store.messages.push(inK1(msg('c1', '2026-11-16T12:00:00', { body: 'Done' }), 'k2'))
+    await run(e, later('2026-11-16T12:05:00'))
+    expect(e.ai.delivered).not.toHaveBeenCalled()
+    expect(e.store.rows[0].status).toBe('open')
+  })
+
+  it('two open requests: "Email sent" goes to the model with the request as context', async () => {
+    const two = inK1(msg('d1', '2026-11-16T11:00:00', { team: true, body: 'Please send the October bank statement and the CC statement on mail' }))
+    const e = env({ store: fakeStore({ messages: [two], clients: [CLIENTS[0]] }), ai: docsAI('October bank statement', 'October CC statement') })
+    await run(e, later('2026-11-16T11:30:00'))
+    e.store.messages.push(inK1(msg('c1', '2026-11-16T12:00:00', { body: 'Email sent' })))
+    e.ai.delivered.mockImplementation(async (_ev: unknown, open: { id: string }[]) => ({ delivered_ids: [open[0].id] }))
+    await run(e, later('2026-11-16T12:05:00'))
+    expect(e.ai.delivered).toHaveBeenCalledTimes(1)
+    expect(e.ai.delivered).toHaveBeenCalledWith(
+      { kind: 'message', text: 'Email sent', at: ist('2026-11-16T12:00:00'), from: 'client', context: [expect.objectContaining({ message_id: 'd1' })] },
+      [expect.objectContaining({ id: 'fu1' }), expect.objectContaining({ id: 'fu2' })],
+    )
+    expect(e.store.rows.map((r) => [r.id, r.status, r.resolved_by])).toEqual([
+      ['fu1', 'done', 'ai: client confirmed'],
+      ['fu2', 'open', null],
+    ])
+  })
+
+  it('"Done" after we sent the promised file closes the promise only through the model', async () => {
+    const promise = inK1(msg('p1', '2026-11-16T11:00:00', { team: true, body: 'Will share the QR code for the payment' }))
+    const e = env({ store: fakeStore({ messages: [promise], clients: [CLIENTS[0]] }), ai: promiseAI(null, null, 'Share QR code for the payment') })
+    await run(e, later('2026-11-16T11:30:00'))
+    e.store.messages.push(inK1(msg('p2', '2026-11-16T11:40:00', { team: true, body: '[File shared: 3EB07E5A.jpg]' })))
+    e.store.messages.push(inK1(msg('c1', '2026-11-16T11:41:00', { body: 'Done' })))
+    e.ai.delivered.mockImplementation(async (ev: { from?: string }, open: { id: string }[]) => ({ delivered_ids: ev.from === 'client' ? open.map((o) => o.id) : [] }))
+    await run(e, later('2026-11-16T11:45:00'))
+    expect(e.store.rows[0]).toMatchObject({ kind: 'promise', status: 'done', resolved_by: 'ai: client confirmed', resolved_message_id: 'c1' })
+  })
+
+  it('pasted meeting notes are extracted with the meeting-notes option', async () => {
+    const notes = msg('n1', '2026-11-16T11:00:00', {
+      team: true,
+      body: 'Hi Team,\n\nPlease find the meeting notes of our call today.\n\nKey action items:\n\nWe will collect the missing purchase bills from the Drive.\n\nWe will share the lot list for bifurcation by Friday.\n\nPlease refer to the attached notes for the agreed approach and next steps.',
+    })
+    const e = env({ store: fakeStore({ messages: [notes], clients: [CLIENTS[0]] }) })
+    await run(e, later('2026-11-16T11:30:00'))
+    expect(e.ai.team).toHaveBeenCalledWith(expect.objectContaining({ message_id: 'n1' }), expect.any(Array), '2026-11-16', { meetingNotes: true })
+  })
+
+  it('a paraphrased request in the same conversation is merged; in another conversation it is kept', async () => {
+    const m1 = inK1(msg('d1', '2026-11-16T11:00:00', { team: true, body: 'Please share the lot breakup' }))
+    const m2 = inK1(msg('d2', '2026-11-16T11:10:00', { team: true, body: 'Please share the lot bifurcation' }))
+    const m3 = inK1(msg('d3', '2026-11-16T11:20:00', { team: true, body: 'Please share the lot bifurcation' }), 'k9')
+    const items: Record<string, string> = {
+      d1: 'Amount and quantity breakup for all invoices in lot',
+      d2: 'Lot bifurcation of invoices by amount and quantity and rate',
+      d3: 'Lot bifurcation of invoices by amount and quantity and rate',
+    }
+    const e = env({
+      store: fakeStore({ messages: [m1, m2, m3], clients: [CLIENTS[0]] }),
+      ai: fakeAI({ team: async (m) => ({ promises: [], document_requests: [{ item: items[m.message_id] }] }) }),
+    })
+    const res = await run(e, later('2026-11-16T11:30:00'))
+    expect(e.store.rows.map((r) => r.source_message_id)).toEqual(['d1', 'd3'])
+    expect(res.details).toMatchObject({ merged: 1 })
   })
 })

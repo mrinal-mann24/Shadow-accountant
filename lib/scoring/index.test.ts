@@ -46,6 +46,19 @@ function score(events: ScoreEvent[], o: { m?: Partial<ClientMetrics>; w?: Record
   return computeHealthScore({ metrics: metrics(o.m), events, weights: o.w ?? DEFAULT_WEIGHTS, now: NOW, prev: o.prev })
 }
 
+describe('computeHealthScore: no data', () => {
+  it('flags a client with no messages in the window as not scored', () => {
+    expect(score([]).noData).toBe(true)
+    // Open tickets alone do not make a score: the window had no messages.
+    expect(score([ticket('complaint', 'us', 2 * D, { open: true })]).noData).toBe(true)
+  })
+
+  it('scores a client with any message, incoming or outgoing', () => {
+    expect(score([], { m: { incomingCount: 1 } }).noData).toBe(false)
+    expect(score([], { m: { outgoingCount: 3 } }).noData).toBe(false)
+  })
+})
+
 describe('computeHealthScore: service', () => {
   it('scores 100 with no events', () => {
     const r = score([])

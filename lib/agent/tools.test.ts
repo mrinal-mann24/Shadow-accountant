@@ -1,7 +1,8 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { AppUser } from '@/lib/auth/types'
-import type { ActivityItem, ClientDetail, ClientListItem, ConversationItem, DocumentItem, MeetingItem, MessageItem } from '@/lib/data/types'
+import type { ActivityItem, ClientDetail, ClientListItem, ConversationItem, DocumentItem, MeetingItem, MessageItem, TeamOverview } from '@/lib/data/types'
 import type { FollowUpView } from '@/lib/followups/types'
+import { TEST_CLIENT_IDS } from '@/lib/test-clients'
 import { createCitationRegistry } from './citations'
 import type { ChatScope } from './scope'
 import type { AgentStore, MessageHit } from './store'
@@ -280,20 +281,54 @@ describe('portfolio, activity, messages, follow-ups and team tools', () => {
     unansweredCount: 0, worstLagMinutes: null, openTickets: 0, openEscalations: 0, ...p,
   })
 
+  const openTicket = (id: string, clientId: string, o: Partial<ConversationItem> = {}): ConversationItem => ({
+    id, clientId, clientName: clientId, vaId: 'va1', title: id, summary: '', status: 'open', tag: 'neutral', fault: null,
+    clientTone: null, vaTone: null, slaBreached: false, openedAt: '2026-11-01T10:00:00Z', openedBy: 'incoming', closedAt: null,
+    lastMessageAt: '2026-11-02T10:00:00Z', lastMessageDirection: 'incoming', messageCount: 2, ...o,
+  })
+
   it('clientsOverview sorts by attention, keeps only clients in scope, and gives totals', async () => {
     const listClients = vi.fn(async () => [
-      client({ id: 'c1', name: 'Down The Rabbit Hole', serviceScore: 90 }),
-      client({ id: 'c2', name: 'Ayurpet', vaName: 'Ravi', serviceScore: 40, unansweredCount: 2, worstLagMinutes: 130, openTickets: 3 }),
+      // The score snapshot says c1 is unanswered, but no ticket of c1 waits on us: the tickets decide.
+      client({ id: 'c1', name: 'Down The Rabbit Hole', serviceScore: 90, unansweredCount: 1 }),
+      client({ id: 'c2', name: 'Ayurpet', vaName: 'Ravi', serviceScore: 40, worstLagMinutes: 130, openTickets: 3 }),
       client({ id: 'cX', name: 'Not mine' }),
     ])
-    const { tools } = setup(scope, { listClients })
+    const listConversations = vi.fn(async () => [
+      // Two tickets of one client waiting on us: one client waiting.
+      openTicket('t1', 'c2'),
+      openTicket('t2', 'c2'),
+      // Our reply last: not waiting.
+      openTicket('t3', 'c1', { lastMessageDirection: 'outgoing' }),
+      // Out of scope.
+      openTicket('t4', 'cX'),
+    ])
+    const { tools } = setup(scope, { listClients, listConversations })
     const out = await run(tools.clientsOverview, {})
     expect(listClients).toHaveBeenCalledWith(user, { status: 'active' })
+    expect(listConversations).toHaveBeenCalledTimes(1)
+    expect(listConversations).toHaveBeenCalledWith(user, { status: 'open' })
     expect(out.items.map((i: { client: string }) => i.client)).toEqual(['Ayurpet', 'Down The Rabbit Hole'])
+    expect(out.items.map((i: { ticketsWaitingOnUs: number }) => i.ticketsWaitingOnUs)).toEqual([2, 0])
     expect(out.totals).toEqual({ openTickets: 3, openEscalations: 0, clientsWaitingForReply: 1, averageServiceScore: 65, notScoredYet: 0 })
     expect(out.items[0].citation).toMatchObject({ kind: 'client', id: 'c2', link: '/clients/c2' })
     const asha = await run(tools.clientsOverview, { accountant: 'asha' })
     expect(asha.items.map((i: { client: string }) => i.client)).toEqual(['Down The Rabbit Hole'])
+  })
+
+  it('clientsOverview leaves the test client out of the list and the totals (as Home and Team do)', async () => {
+    const testId = [...TEST_CLIENT_IDS][0]
+    const adminScope: ChatScope = { ...scope, clients: [...scope.clients, { id: testId, name: 'Test <> VA Automations', accountant: 'Asha', openTickets: 2 }], allClients: true }
+    const listClients = vi.fn(async () => [
+      client({ id: 'c1', name: 'Down The Rabbit Hole', serviceScore: 90, openTickets: 1 }),
+      client({ id: testId, name: 'Test <> VA Automations', serviceScore: 10, openTickets: 2, openEscalations: 1 }),
+    ])
+    const listConversations = vi.fn(async () => [openTicket('t1', testId), openTicket('t2', 'c1')])
+    const { tools } = setup(adminScope, { listClients, listConversations })
+    const out = await run(tools.clientsOverview, {})
+    expect(out.totalClients).toBe(1)
+    expect(out.items.map((i: { client: string }) => i.client)).toEqual(['Down The Rabbit Hole'])
+    expect(out.totals).toEqual({ openTickets: 1, openEscalations: 0, clientsWaitingForReply: 1, averageServiceScore: 90, notScoredYet: 0 })
   })
 
   it('recentMessages returns the latest messages oldest first, masked and cited', async () => {
@@ -364,6 +399,29 @@ describe('portfolio, activity, messages, follow-ups and team tools', () => {
     expect('teamOverview' in make({ ...user, role: 'admin', vaId: null })).toBe(true)
     expect('teamOverview' in make({ ...user, role: 'engineer', vaId: null })).toBe(true)
     expect('teamOverview' in make({ ...user, role: 'engineer', vaId: null, viewingAs: { vaId: 'va1', name: 'Asha' } })).toBe(false)
+  })
+
+  it('teamOverview reports clients waiting for a reply per accountant and for the team', async () => {
+    const overview: TeamOverview = {
+      accountants: [
+        { vaId: 'va1', name: 'Asha', status: 'active', clientCount: 2, openTickets: 3, openEscalations: 0, slaBreachedOpen: 0, unansweredClients: 1, avgServiceScore: 80 },
+      ],
+      unassignedClients: 1,
+      unansweredClients: 2,
+      escalations: [],
+      lowestHealth: [],
+      hubspotLastSync: null,
+    }
+    const tools = createChatTools({
+      user: { ...user, role: 'admin', vaId: null },
+      scope,
+      registry: createCitationRegistry(1),
+      timeZone: 'Asia/Kolkata',
+      deps: { store: fakeStore(), embedQuery: async () => null, getTeamOverview: async () => overview },
+    })
+    const out = await run((tools as unknown as { teamOverview: Parameters<typeof run>[0] }).teamOverview, {})
+    expect(out.accountants[0]).toMatchObject({ ticketsWaitingOnUs: 3, clientsWaitingForReply: 1 })
+    expect(out.clientsWaitingForReply).toBe(2)
   })
 })
 

@@ -35,6 +35,7 @@ import {
   SCOPE_EDIT_ROLES,
 } from '@/lib/data'
 import type { ClientDetail, ClientListItem } from '@/lib/data/types'
+import { isWaitingOnUs } from '@/lib/data/waiting-side'
 import type { FollowUpView } from '@/lib/followups/types'
 import { followUpFormAction, followUpRemindAction } from './follow-up-actions'
 import { setWhatsappGroupAction } from './group-actions'
@@ -177,7 +178,8 @@ export default async function ClientPage({
         score={client.serviceScore}
         reason={client.topReasons[0] ?? null}
         openTickets={openTickets.length}
-        unanswered={client.unansweredCount}
+        // Live: open tickets waiting on us (isWaitingOnUs), the same rule as Home and Team, not the daily score snapshot.
+        unanswered={openTickets.filter(isWaitingOnUs).length}
         action={
           <Button asChild className="press h-[42px] rounded-xl px-4 shadow-[0_8px_20px_-10px_rgba(49,77,208,0.7)]">
             <Link href={`/ask?client=${encodeURIComponent(client.id)}`}>

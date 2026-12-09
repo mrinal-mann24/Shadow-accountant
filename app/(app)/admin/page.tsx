@@ -12,6 +12,7 @@ import { requireUser } from '@/lib/auth/session'
 import type { AppUser } from '@/lib/auth/types'
 import { getTeamOverview, listClients } from '@/lib/data'
 import { isSlaBreachedNow } from '@/lib/data/waiting-side'
+import { withoutTestClients } from '@/lib/test-clients'
 import { cn } from '@/lib/utils'
 
 export const metadata = { title: 'Team' }
@@ -25,7 +26,8 @@ type HubspotState = { status: 'ok'; value: string | null } | { status: 'error' }
 async function loadTeam(user: AppUser) {
   try {
     const [overview, clients] = await Promise.all([getTeamOverview(user), listClients(user)])
-    return { ok: true as const, overview, clients }
+    // Test clients are not real work: left out of the team totals, as getTeamOverview leaves them out (lib/test-clients.ts).
+    return { ok: true as const, overview, clients: withoutTestClients(clients, (c) => c.id) }
   } catch (e) {
     console.error('[admin] team overview failed', e)
     return { ok: false as const }
@@ -143,7 +145,7 @@ function TeamBody({
         <Stat label="Open tickets" value={k.openTickets} />
         <Stat label="Open escalations" value={k.openEscalations} tone={k.openEscalations > 0 ? 'danger' : 'default'} />
         <Stat label="SLA breaches" value={k.slaBreached} tone={k.slaBreached > 0 ? 'warning' : 'default'} hint="Open tickets past SLA" />
-        <Stat label="Waiting for reply" value={k.unansweredClients} hint="Clients" />
+        <Stat label="Waiting for reply" value={k.unansweredClients} hint="Clients with a ticket waiting on us" />
         <Stat
           label="Average health"
           value={<span className={scoreClass(k.avgHealth)}>{formatScore(k.avgHealth)}</span>}

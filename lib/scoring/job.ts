@@ -6,6 +6,7 @@ import type { Insert, Row } from '@/lib/db/types'
 import { computeClientMetrics } from '@/lib/metrics'
 import { chunk, fetchAll } from '@/lib/data/paginate'
 import { isActiveClient } from '@/lib/data/client-status'
+import { isTestClient } from '@/lib/test-clients'
 import { mainGroupsOnly } from './main-group'
 import { loadClientMessagesForMetrics } from '@/lib/metrics/load'
 import {
@@ -32,6 +33,11 @@ type Computed = { client_id: string; score: ScoreRow; history: HistoryRow; contr
  * uses tickets and other clients have none yet. Named clientIds always run.
  * Dry-run (write false) computes and returns the rows in `details`; write mode upserts
  * client_scores (one row per client) and client_score_history (client_id + score_date in APP_TIMEZONE).
+ * Not scored (no row written): test clients, and clients with no messages in the window (details.notScored).
+ * Prune: a full run (no clientIds, not pilotOnly) then deletes the client_scores rows of every client it did not score,
+ * so a sub-group, Inactive, test or silent client reads as "Not scored" instead of a frozen old score. Clients whose
+ * scoring threw keep their row. Never prunes when nothing was scored or the upsert failed; never touches
+ * client_score_history. Dry run lists the ids it would delete in details.pruned.
  */
 export async function runHealthScoreJob(o: {
   write: boolean
@@ -63,9 +69,11 @@ export async function runHealthScoreJob(o: {
   if (clientsRes.error) throw new Error(`clients: ${clientsRes.error.message}`)
   // The daily run scores active main groups only (Inactive = churned or parked in HubSpot; sub-groups are not scored,
   // see main-group.ts); named clients always run.
-  const rows = clientsRes.data ?? []
+  // Test clients are never scored (lib/test-clients.ts), named or not.
+  const rows = (clientsRes.data ?? []).filter((c) => !isTestClient(c.client_id))
   const clients = named ? rows : mainGroupsOnly(rows).filter((c) => isActiveClient(c.status))
-  if (clients.length === 0) return { ...result, details: { scoreDate, slaMinutes, weights, rows: [] } }
+  const fullRun = !named && !o.pilotOnly
+  if (clients.length === 0) return { ...result, details: { scoreDate, slaMinutes, weights, rows: [], notScored: [], pruned: [], prunedCount: 0 } }
   const ids = clients.map((c) => c.client_id)
 
   const windowStart = new Date(now.getTime() - windowDays * 86_400_000).toISOString()
@@ -104,6 +112,8 @@ export async function runHealthScoreJob(o: {
   }
 
   const computed: Computed[] = []
+  const notScored: string[] = []
+  const failed: string[] = []
   for (const client of clients) {
     try {
       const msgs = await loadClientMessagesForMetrics(client.client_id, windowDays)
@@ -111,6 +121,11 @@ export async function runHealthScoreJob(o: {
       const events = [...messageEvents(msgs, { now, slaMinutes }), ...ticketEvents(convsByClient.get(client.client_id) ?? [])]
       const prev = pickPrev(existing.get(client.client_id), now, timezone)
       const r = computeHealthScore({ metrics, events, weights, now, prev })
+      if (r.noData) {
+        notScored.push(client.client_id)
+        result.processed += 1
+        continue
+      }
       const lastAt = msgs.reduce<Date | null>((max, m) => (!max || m.at > max ? m.at : max), null)
       const computedAt = now.toISOString()
       computed.push({
@@ -147,9 +162,26 @@ export async function runHealthScoreJob(o: {
       })
       result.processed += 1
     } catch (e) {
+      failed.push(client.client_id)
       result.errors.push(`${client.client_id}: ${e instanceof Error ? e.message : String(e)}`)
     }
   }
+
+  // Rows the full run would delete: every client_scores row except the clients just scored or whose scoring threw.
+  const findPrunable = async (): Promise<string[] | null> => {
+    if (!fullRun || computed.length === 0) return []
+    try {
+      const keep = new Set([...computed.map((c) => c.client_id), ...failed])
+      const existingIds = await fetchAll('client_scores ids', (from, to) =>
+        db.from('client_scores').select('client_id').order('client_id').range(from, to),
+      )
+      return existingIds.map((r) => r.client_id).filter((id) => !keep.has(id))
+    } catch (e) {
+      result.errors.push(`client_scores prune: ${e instanceof Error ? e.message : String(e)}`)
+      return null
+    }
+  }
+  let pruned: string[] = []
 
   if (o.write && computed.length > 0) {
     const scoresUp = await db.from('client_scores').upsert(computed.map((c) => c.score), { onConflict: 'client_id' })
@@ -162,9 +194,19 @@ export async function runHealthScoreJob(o: {
         .from('client_score_history')
         .upsert(computed.map((c) => c.history), { onConflict: 'client_id,score_date' })
       if (histUp.error) result.errors.push(`client_score_history upsert: ${histUp.error.message}`)
+      for (const part of chunk((await findPrunable()) ?? [])) {
+        const del = await db.from('client_scores').delete().in('client_id', part)
+        if (del.error) {
+          result.errors.push(`client_scores prune: ${del.error.message}`)
+          break
+        }
+        pruned.push(...part)
+      }
     }
+  } else if (!o.write) {
+    pruned = (await findPrunable()) ?? []
   }
 
-  result.details = { scoreDate, slaMinutes, windowDays, weights, rows: computed }
+  result.details = { scoreDate, slaMinutes, windowDays, weights, rows: computed, notScored, pruned, prunedCount: pruned.length }
   return result
 }
