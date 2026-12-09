@@ -2,6 +2,7 @@
 // Server component; actions are a client island.
 import Link from 'next/link'
 import type { ConversationItem } from '@/lib/data/types'
+import { isSlaBreachedNow } from '@/lib/data/waiting-side'
 import { ticketAction } from '@/app/(app)/tickets/actions'
 import { draftReplyAction } from '@/app/(app)/tickets/draft-action'
 import { shortAge, ticketClosedLabel, ticketTitle, ticketUrgency } from '@/components/tickets/logic'
@@ -44,7 +45,7 @@ export function TicketList({
               <p className="text-[14px] font-medium wrap-break-word">{title}</p>
               <div className="mt-1 flex flex-wrap items-center gap-1.5">
                 <TagBadge tag={t.tag} />
-                {t.slaBreached && t.status === 'open' && t.lastMessageDirection === 'incoming' && <SlaBadge />}
+                {isSlaBreachedNow(t) && <SlaBadge />}
                 {t.status !== 'open' && <StatusBadge status={t.status} />}
                 <SideBadge ticket={t} />
                 {wait !== null && <span className="text-xs font-medium text-destructive">Client waiting {formatMinutes(wait)}</span>}

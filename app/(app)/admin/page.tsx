@@ -11,6 +11,7 @@ import { assignedOpenTickets } from '@/components/team/logic'
 import { requireUser } from '@/lib/auth/session'
 import type { AppUser } from '@/lib/auth/types'
 import { getTeamOverview, listClients } from '@/lib/data'
+import { isSlaBreachedNow } from '@/lib/data/waiting-side'
 import { cn } from '@/lib/utils'
 
 export const metadata = { title: 'Team' }
@@ -75,8 +76,8 @@ function TeamBody({
               Senior accountants
             </h2>
             <p className="mt-0.5 text-[13px] text-muted-foreground">
-              Counts follow the accountant each client is assigned to. The number is tickets waiting on us (tickets
-              waiting on a client are left out). The bar is each person&apos;s share of those: red with escalations or SLA
+              Counts follow the accountant each client is assigned to. The number is tickets waiting on us: the client
+              wrote last and needs our reply (tickets where our team wrote last are left out). The bar is each person&apos;s share of those: red with escalations or SLA
               breaches, amber with clients waiting for a reply.
             </p>
           </div>
@@ -165,7 +166,7 @@ function TeamBody({
                   key={t.id}
                   className="grid grid-cols-[10px_minmax(0,1fr)_auto] items-center gap-3.5 px-5 py-3.5 transition-colors hover:bg-[#F8F9FB]"
                 >
-                  <span className={cn('size-2.5 rounded-full', t.slaBreached ? 'live-red bg-destructive' : 'bg-warning')} aria-hidden />
+                  <span className={cn('size-2.5 rounded-full', isSlaBreachedNow(t) ? 'live-red bg-destructive' : 'bg-warning')} aria-hidden />
                   <div className="flex min-w-0 flex-col gap-1">
                     <strong className="truncate text-sm font-semibold">{t.title || 'Untitled ticket'}</strong>
                     <span className="text-xs text-muted-foreground">
@@ -182,7 +183,7 @@ function TeamBody({
                           Our fault
                         </Badge>
                       )}
-                      {t.slaBreached && <SlaBadge />}
+                      {isSlaBreachedNow(t) && <SlaBadge />}
                     </div>
                     <span className="font-mono text-xs whitespace-nowrap text-muted-foreground">last message {formatAgo(t.lastMessageAt, now)}</span>
                   </div>

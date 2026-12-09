@@ -29,6 +29,7 @@ function conv(id: string, extra: Partial<StoredConversation> & { status?: string
     title: 'GST return',
     summary: 'Pending',
     last_message_at: '2026-11-14T10:00:00Z',
+    last_message_direction: 'outgoing',
     message_count: 3,
     closed_at: null,
     status: 'open',
@@ -134,7 +135,15 @@ function fakeStore(init: {
     },
     async createConversation(row) {
       const id = `new-${++seq}`
-      convs.push(conv(id, { title: row.title ?? null, summary: row.summary ?? '', message_count: 1, last_message_at: row.last_message_at! }))
+      convs.push(
+        conv(id, {
+          title: row.title ?? null,
+          summary: row.summary ?? '',
+          message_count: 1,
+          last_message_at: row.last_message_at!,
+          last_message_direction: row.last_message_direction ?? null,
+        }),
+      )
       writes.created.push(row)
       maybeFail('createConversation')
       return id
@@ -147,6 +156,7 @@ function fakeStore(init: {
         if (patch.status) c.status = patch.status
         if (patch.last_message_at) c.last_message_at = patch.last_message_at
         if (patch.message_count !== undefined) c.message_count = patch.message_count
+        if (patch.last_message_direction !== undefined) c.last_message_direction = patch.last_message_direction
       }
     },
     async markMessage(id, convId) {
@@ -698,5 +708,148 @@ describe('payment bill tickets (specs/payment-bill-tickets.md)', () => {
     const r = await runCouncilJob({ write: true, limit: 5 }, deps(store, voter(vote('no_action'), vote('no_action'))))
     expect(r.errors).toContain('bills: renewal_jobs timed out')
     expect(writes.slaMarked).toEqual(['bill-unpaid', 'work-ticket'])
+  })
+})
+
+describe('whose turn after a message (specs/ticket-reply-state.md)', () => {
+  const TEAM_PHONE = '+91 98765 43210'
+
+  it('a client ack on a ticket waiting on the client adds to it but keeps the direction', async () => {
+    const { store, writes, convs } = fakeStore({
+      messages: [msg('m1', '2026-11-16T09:00:00Z', 'Ok thanks')],
+      conversations: [conv('conv-1')], // last message from our team
+    })
+    await runCouncilJob({ write: true, limit: 25 }, deps(store, voter(vote('continue', 'conv-1'), vote('continue', 'conv-1'))))
+    const [, patch] = writes.updated[0]
+    expect(patch).toMatchObject({ last_message_at: '2026-11-16T09:00:00Z', message_count: 4 })
+    expect(patch).not.toHaveProperty('last_message_direction')
+    expect(convs.find((c) => c.id === 'conv-1')?.last_message_direction).toBe('outgoing')
+  })
+
+  it('a client promise keeps the direction on continue, close and reopen', async () => {
+    for (const [decision, status] of [['continue', 'open'], ['close', 'open'], ['reopen', 'closed']] as const) {
+      const { store, writes } = fakeStore({
+        messages: [msg('m1', '2026-11-16T09:00:00Z', 'Will share the bank statement by Friday')],
+        conversations: [conv('conv-1', { status, closed_at: status === 'closed' ? '2026-11-12T10:00:00Z' : null })],
+      })
+      await runCouncilJob({ write: true, limit: 25 }, deps(store, voter(vote(decision, 'conv-1'), vote(decision, 'conv-1'))))
+      expect(writes.updated[0][1]).toMatchObject({ message_count: 4 })
+      expect(writes.updated[0][1]).not.toHaveProperty('last_message_direction')
+    }
+  })
+
+  it('a client question still puts the ticket on us', async () => {
+    const { store, writes } = fakeStore({
+      messages: [msg('m1', '2026-11-16T09:00:00Z', 'Done? Please confirm the GST amount')],
+      conversations: [conv('conv-1')],
+    })
+    await runCouncilJob({ write: true, limit: 25 }, deps(store, voter(vote('continue', 'conv-1'), vote('continue', 'conv-1'))))
+    expect(writes.updated[0][1]).toMatchObject({ last_message_direction: 'incoming' })
+  })
+
+  it('a new ticket opened by a client promise still starts as incoming', async () => {
+    const { store, writes } = fakeStore({ messages: [msg('m1', '2026-11-16T09:00:00Z', 'We will update you asap.')] })
+    await runCouncilJob({ write: true, limit: 25 }, deps(store, voter(vote('new'), vote('new'))))
+    expect(writes.created[0]).toMatchObject({ opened_by: 'incoming', last_message_direction: 'incoming' })
+  })
+
+  describe('a bare yes or ok answering our question (keepsTurnAfter)', () => {
+    const team = (id: string, at: string, body: string, conversation_id: string | null) =>
+      msg(id, at, body, { sender_phone: TEAM_PHONE, direction: 'outgoing', conversation_id })
+    const run = async (body: string, recent: PendingMessage[]) => {
+      const { store, writes } = fakeStore({ messages: [msg('m1', '2026-11-16T09:00:00Z', body)], conversations: [conv('conv-1')] })
+      store.recentMessages = async () => recent
+      await runCouncilJob({ write: true, limit: 25 }, deps(store, voter(vote('continue', 'conv-1'), vote('continue', 'conv-1'))))
+      return writes.updated[0][1]
+    }
+
+    it('"Yes" after our question on the ticket puts it on us', async () => {
+      const patch = await run('Yes', [team('t1', '2026-11-16T08:00:00Z', 'Shall we file GSTR-1 for Nov?', 'conv-1')])
+      expect(patch).toMatchObject({ last_message_direction: 'incoming' })
+    })
+
+    it('"theek hai" after our request just before it in the chat (on no ticket) puts it on us', async () => {
+      const patch = await run('theek hai', [
+        team('t0', '2026-11-16T07:00:00Z', 'GSTR-3B filed', 'conv-1'),
+        team('t1', '2026-11-16T08:00:00Z', 'Please confirm the TDS amount', null),
+      ])
+      expect(patch).toMatchObject({ last_message_direction: 'incoming' })
+    })
+
+    it('"Thanks" or a promise after our question keeps the turn', async () => {
+      const ask = [team('t1', '2026-11-16T08:00:00Z', 'Please share the bank statement', 'conv-1')]
+      expect(await run('Thanks', ask)).not.toHaveProperty('last_message_direction')
+      expect(await run('Will share by Friday', ask)).not.toHaveProperty('last_message_direction')
+    })
+
+    it('"Ok" after a team message that asks nothing keeps the turn', async () => {
+      const patch = await run('Ok', [team('t1', '2026-11-16T08:00:00Z', 'GSTR-3B filed, ARN attached', 'conv-1')])
+      expect(patch).not.toHaveProperty('last_message_direction')
+    })
+
+    it('our automatic touch after our question does not hide the question', async () => {
+      const patch = await run('Ok', [
+        team('t0', '2026-11-16T07:00:00Z', 'Can you share the Nov sales register?', 'conv-1'),
+        team('t1', '2026-11-16T08:00:00Z', FIRST_TOUCH_OFFICE.question, null),
+      ])
+      expect(patch).toMatchObject({ last_message_direction: 'incoming' })
+    })
+  })
+
+  it('re-applying a stored decision for a client ack also keeps the direction', async () => {
+    const { store, writes } = fakeStore({
+      messages: [msg('m1', '2026-11-16T09:00:00Z', 'Payment done')],
+      conversations: [conv('conv-1')],
+      verdicts: new Map([['m1', { final_decision: 'continue', final_conv_id: 'conv-1' }]]),
+    })
+    await runCouncilJob({ write: true, limit: 25 }, deps(store, voter(vote('no_action'), vote('no_action'))))
+    expect(writes.updated[0][1]).toMatchObject({ message_count: 4 })
+    expect(writes.updated[0][1]).not.toHaveProperty('last_message_direction')
+  })
+
+  describe('team reply split across two tickets', () => {
+    const setup = (sender: string | null, direction: 'incoming' | 'outgoing') =>
+      fakeStore({
+        messages: [msg('m1', '2026-11-16T09:00:00Z', 'GSTR-3B filed, ARN shared above', { sender_phone: sender, direction })],
+        conversations: [
+          conv('waiting', { last_message_direction: 'incoming', last_message_at: '2026-11-15T10:00:00Z' }),
+          conv('answered', { last_message_direction: 'outgoing', last_message_at: '2026-11-15T12:00:00Z' }),
+        ],
+      })
+    const split = () => voter(vote('continue', 'answered', { summary: 'A summary' }), vote('continue', 'waiting', { summary: 'B summary' }))
+
+    it('links the reply to the ticket waiting on us and records the rule', async () => {
+      const info = vi.spyOn(console, 'info').mockImplementation(() => {})
+      const { store, writes } = setup(TEAM_PHONE, 'outgoing')
+      const res = await runCouncilJob({ write: true, limit: 25 }, deps(store, split()))
+      expect(writes.verdicts[0]).toMatchObject({
+        claude_decision: 'continue', claude_target_conv_id: 'answered',
+        gpt_decision: 'continue', gpt_target_conv_id: 'waiting',
+        final_decision: 'continue', final_conv_id: 'waiting',
+      })
+      expect(writes.updated).toEqual([
+        ['waiting', expect.objectContaining({ last_message_direction: 'outgoing', message_count: 4, summary: 'B summary' })],
+      ])
+      expect(writes.marked).toEqual([['m1', 'waiting']])
+      const outcome = (res.details as { outcomes: { final: { rule: string } }[] }).outcomes[0]
+      expect(outcome.final.rule).toMatch(/team reply: the ticket waiting on us/)
+      expect(info).toHaveBeenCalledWith(expect.stringContaining('m1'))
+      info.mockRestore()
+    })
+
+    it('uses the effective direction: a team number stored as incoming is still a team reply', async () => {
+      const { store, writes } = setup(TEAM_PHONE, 'incoming')
+      vi.spyOn(console, 'info').mockImplementation(() => {})
+      await runCouncilJob({ write: true, limit: 25 }, deps(store, split()))
+      expect(writes.verdicts[0]).toMatchObject({ final_decision: 'continue', final_conv_id: 'waiting' })
+      vi.restoreAllMocks()
+    })
+
+    it('a client message split the same way stays no_action', async () => {
+      const { store, writes } = setup('+91 99999 00000', 'incoming')
+      await runCouncilJob({ write: true, limit: 25 }, deps(store, split()))
+      expect(writes.verdicts[0]).toMatchObject({ final_decision: 'no_action', final_conv_id: null })
+      expect(writes.updated).toEqual([])
+    })
   })
 })

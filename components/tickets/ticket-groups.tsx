@@ -4,6 +4,7 @@ import Link from 'next/link'
 import { formatDateTime, formatMinutes, ticketWaitMinutes } from '@/components/accountant/logic'
 import { EmptyState, TagBadge } from '@/components/accountant/ui'
 import type { ConversationItem } from '@/lib/data/types'
+import { isSlaBreachedNow } from '@/lib/data/waiting-side'
 import { cn } from '@/lib/utils'
 import {
   shortAge,
@@ -23,12 +24,12 @@ function metaLine(t: ConversationItem, now: Date): string {
   const wait = ticketWaitMinutes(t, now)
   const lead =
     wait !== null
-      ? t.slaBreached
+      ? isSlaBreachedNow(t)
         ? `SLA breached, client waiting ${formatMinutes(wait)}`
         : `Client waiting ${formatMinutes(wait)}`
       : waitingSide(t) === 'client'
         ? 'We asked, waiting for the client'
-        : t.slaBreached
+        : t.slaBreached // the stored history flag
           ? 'Our team replied, SLA was breached earlier'
           : 'Our team replied last'
   return `${lead} · ${msgs}`

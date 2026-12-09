@@ -79,9 +79,18 @@ describe('computeHomeKpis', () => {
         client({ id: 'b', serviceScore: 61, unansweredCount: 0 }),
         client({ id: 'c' }),
       ],
-      [ticket({ id: 't1', slaBreached: true }), ticket({ id: 't2' }), ticket({ id: 't3', status: 'closed', slaBreached: true })],
+      [
+        ticket({ id: 't1', slaBreached: true, lastMessageDirection: 'incoming' }),
+        ticket({ id: 't2' }),
+        ticket({ id: 't3', status: 'closed', slaBreached: true, lastMessageDirection: 'incoming' }),
+      ],
     )
     expect(k).toEqual({ myClients: 3, openTickets: 2, slaBreached: 1, avgHealth: 71, unanswered: 1 })
+  })
+
+  it('does not count a stored SLA breach once our team has replied', () => {
+    const k = computeHomeKpis([], [ticket({ id: 't1', slaBreached: true, lastMessageDirection: 'outgoing' })])
+    expect(k.slaBreached).toBe(0)
   })
 
   it('returns null average health when nobody is scored', () => {
@@ -111,6 +120,8 @@ describe('tickets', () => {
     expect(ticketWaitMinutes(ticket({ id: 'x', lastMessageDirection: 'incoming', lastMessageAt: '2026-11-16T05:00:00Z' }), NOW)).toBe(60)
     expect(ticketWaitMinutes(ticket({ id: 'y', lastMessageDirection: 'outgoing' }), NOW)).toBeNull()
     expect(ticketWaitMinutes(ticket({ id: 'z', status: 'closed', lastMessageDirection: 'incoming' }), NOW)).toBeNull()
+    const unpaid = { period: '2026-11-01', quote: 'QT-1', paidAt: null }
+    expect(ticketWaitMinutes(ticket({ id: 'b', openedBy: 'outgoing', lastMessageDirection: 'incoming', bill: unpaid }), NOW)).toBeNull()
   })
 
   it('sorts breached first, then longest wait, then oldest activity', () => {
@@ -118,13 +129,15 @@ describe('tickets', () => {
       [
         ticket({ id: 'replied-old', lastMessageAt: '2026-11-10T00:00:00Z' }),
         ticket({ id: 'wait-short', lastMessageDirection: 'incoming', lastMessageAt: '2026-11-16T05:30:00Z' }),
-        ticket({ id: 'breached', slaBreached: true }),
+        ticket({ id: 'breached', slaBreached: true, lastMessageDirection: 'incoming', lastMessageAt: '2026-11-16T05:45:00Z' }),
         ticket({ id: 'wait-long', lastMessageDirection: 'incoming', lastMessageAt: '2026-11-15T05:00:00Z' }),
         ticket({ id: 'replied-new', lastMessageAt: '2026-11-15T00:00:00Z' }),
+        // Breached earlier, then our team replied: sorted with the replied tickets, not on top.
+        ticket({ id: 'breached-replied', slaBreached: true, lastMessageAt: '2026-11-12T00:00:00Z' }),
       ],
       NOW,
     )
-    expect(sorted.map((t) => t.id)).toEqual(['breached', 'wait-long', 'wait-short', 'replied-old', 'replied-new'])
+    expect(sorted.map((t) => t.id)).toEqual(['breached', 'wait-long', 'wait-short', 'replied-old', 'breached-replied', 'replied-new'])
   })
 
   it('filters by title, summary or client name, case-insensitive', () => {

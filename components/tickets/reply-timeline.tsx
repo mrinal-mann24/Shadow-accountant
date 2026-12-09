@@ -10,6 +10,7 @@ import { formatDateTime, formatMinutes } from '@/components/accountant/logic'
 import { TicketActions } from '@/components/accountant/ticket-actions'
 import { SlaBadge, StatusBadge, TagBadge } from '@/components/accountant/ui'
 import type { ReplyContext } from '@/lib/data/reply-context'
+import { isSlaBreachedNow } from '@/lib/data/waiting-side'
 import { isUnpaidBill } from '@/lib/payments/bill-tickets'
 import { cn } from '@/lib/utils'
 import { billChip, buildTimeline, firstReply, ticketClosedLabel, ticketTitle, type TimelineEvent } from './logic'
@@ -97,7 +98,7 @@ export function ReplyTimeline({
         <h2 className="text-[19px] leading-snug font-semibold tracking-[-0.02em] wrap-break-word">{title}</h2>
         <div className="flex flex-wrap items-center gap-1.5">
           <TagBadge tag={t.tag} />
-          {t.slaBreached && t.status === 'open' && t.lastMessageDirection === 'incoming' && <SlaBadge />}
+          {isSlaBreachedNow(t) && <SlaBadge />}
           <StatusBadge status={t.status} />
           <SideBadge ticket={t} />
           {reply.kind === 'replied' && (

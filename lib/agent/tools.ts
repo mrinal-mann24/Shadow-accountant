@@ -27,6 +27,7 @@ import type {
   MessageItem,
   TeamOverview,
 } from '@/lib/data/types'
+import { isSlaBreachedNow } from '@/lib/data/waiting-side'
 import type { FollowUpView } from '@/lib/followups/types'
 import { effectiveDirection, getTeamNumbers, normalizePhone } from '@/lib/team'
 import {
@@ -48,6 +49,14 @@ import { supabaseAgentStore, type AgentStore, type MessageHit } from './store'
 // Read-only tools for the client chat. Every tool is scoped twice: by the chat scope (the user's own client
 // list, see lib/agent/scope.ts) and by lib/data, which checks the AppUser again. Every result item carries a
 // citation { n, kind, id, clientId, at, label, link }. No tool writes or sends anything.
+
+/**
+ * The SLA flag the agent reports and filters by, matching the screens: on an open ticket, breached now
+ * (isSlaBreachedNow: past SLA and the client is still waiting on us); on a closed ticket, the stored history flag.
+ */
+function slaBreachedForAgent(t: ConversationItem): boolean {
+  return t.status === 'open' ? isSlaBreachedNow(t) : t.slaBreached
+}
 
 export type ToolDeps = {
   store: AgentStore
@@ -240,7 +249,7 @@ export function createChatTools(ctx: Ctx) {
           closedAt: t.closedAt,
           lastMessageAt: t.lastMessageAt,
           messageCount: t.messageCount,
-          slaBreached: t.slaBreached,
+          slaBreached: slaBreachedForAgent(t),
         }
       })
       return { items }
@@ -253,7 +262,7 @@ export function createChatTools(ctx: Ctx) {
     inputSchema: z.object({
       accountant: z.string().max(100).optional().describe('Accountant name or part of it. Leave out for all clients.'),
       status: z.enum(['open', 'closed']).optional().describe('Default open.'),
-      slaBreachedOnly: z.boolean().optional().describe('Only tickets past their SLA.'),
+      slaBreachedOnly: z.boolean().optional().describe('Only tickets past their SLA (open: the client is still waiting on us).'),
       openedInLastDays: z.number().int().min(1).max(90).optional().describe('Only tickets opened in the last N days (1 = today and yesterday).'),
       tag: z.enum(['escalation', 'complaint', 'neutral', 'positive', 'suspense']).optional().describe('Only tickets with this tag.'),
     }),
@@ -269,7 +278,7 @@ export function createChatTools(ctx: Ctx) {
       const rows = (await deps.listConversations(user, { status: status ?? 'open', ...(tag ? { tag } : {}) })).filter(
         (t) =>
           allowed.has(t.clientId) &&
-          (!slaBreachedOnly || t.slaBreached) &&
+          (!slaBreachedOnly || slaBreachedForAgent(t)) &&
           (openedAfter === null || Date.parse(t.openedAt) >= openedAfter),
       )
       const perClient = new Map<string, number>()
@@ -293,7 +302,7 @@ export function createChatTools(ctx: Ctx) {
           tag: t.tag,
           openedAt: t.openedAt,
           lastMessageAt: t.lastMessageAt,
-          slaBreached: t.slaBreached,
+          slaBreached: slaBreachedForAgent(t),
         }
       })
       return {
@@ -676,13 +685,13 @@ export function createChatTools(ctx: Ctx) {
   if ((user.role === 'admin' || user.role === 'engineer') && !user.viewingAs && !scope.fixedClientId) {
     const teamOverview = tool({
       description:
-        'Each accountant\'s workload: clients, open tickets, escalations, SLA breaches, clients waiting for a reply and average health; plus unassigned clients, open escalation tickets and the lowest-health clients. Admin and Engineer only.',
+        'Each accountant\'s workload: clients, tickets waiting on our reply, escalations, SLA breaches, clients waiting for a reply and average health; plus unassigned clients, open escalation tickets and the lowest-health clients. Admin and Engineer only.',
       inputSchema: z.object({}),
       execute: async () => {
         const t = await deps.getTeamOverview(user)
         const escalations = t.escalations.slice(0, 10).map((e) => {
           const citation = registry.add({ kind: 'ticket', id: e.id, clientId: e.clientId, at: e.openedAt, label: maskCredentials(ticketLabel(e, timeZone)), link: sourceLink('ticket', e.clientId, e.id) })
-          return { n: citation.n, citation, client: e.clientName, title: e.title ? maskCredentials(e.title) : null, slaBreached: e.slaBreached, lastMessageAt: e.lastMessageAt }
+          return { n: citation.n, citation, client: e.clientName, title: e.title ? maskCredentials(e.title) : null, slaBreached: slaBreachedForAgent(e), lastMessageAt: e.lastMessageAt }
         })
         const lowestHealth = t.lowestHealth.map((c) => {
           const citation = clientCitation(c.id, clientLabel(c.name))
@@ -693,7 +702,7 @@ export function createChatTools(ctx: Ctx) {
             name: a.name,
             status: a.status,
             clients: a.clientCount,
-            openTickets: a.openTickets,
+            ticketsWaitingOnUs: a.openTickets,
             openEscalations: a.openEscalations,
             slaBreachedOpen: a.slaBreachedOpen,
             clientsWaitingForReply: a.unansweredClients,

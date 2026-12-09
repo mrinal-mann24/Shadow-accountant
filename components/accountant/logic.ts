@@ -1,7 +1,7 @@
 // Pure helpers for the Senior Accountant screens. Client-safe (types only from lib/data).
 import { BUCKETS } from '@/lib/buckets'
 import type { ClientListItem, ConversationItem, DocumentItem } from '@/lib/data/types'
-import { isUnpaidBill } from '@/lib/payments/bill-tickets'
+import { isSlaBreachedNow, isWaitingOnUs } from '@/lib/data/waiting-side'
 
 export const DEFAULT_TIMEZONE = 'Asia/Kolkata'
 
@@ -10,6 +10,7 @@ export const DEFAULT_TIMEZONE = 'Asia/Kolkata'
 export type HomeKpis = {
   myClients: number
   openTickets: number
+  /** Open tickets past SLA where the client is still waiting on us (isSlaBreachedNow). */
   slaBreached: number
   /** Mean service score of scored clients, rounded; null when none are scored. */
   avgHealth: number | null
@@ -23,7 +24,7 @@ export function computeHomeKpis(clients: ClientListItem[], openTickets: Conversa
   return {
     myClients: clients.length,
     openTickets: open.length,
-    slaBreached: open.filter((t) => t.slaBreached).length,
+    slaBreached: open.filter(isSlaBreachedNow).length,
     avgHealth: scored.length ? Math.round(scored.reduce((a, b) => a + b, 0) / scored.length) : null,
     unanswered: clients.filter((c) => (c.unansweredCount ?? 0) > 0).length,
   }
@@ -49,20 +50,20 @@ export function groupClientsByBucket(clients: ClientListItem[], buckets: Map<str
 
 // ---------------------------------------------------------------- Tickets
 
-/** Minutes the client has been waiting on an open ticket (last message incoming), else null. */
+/** Minutes the client has been waiting on us (isWaitingOnUs), else null. */
 export function ticketWaitMinutes(t: ConversationItem, now: Date): number | null {
-  if (t.status !== 'open' || t.lastMessageDirection !== 'incoming') return null
-  // An unpaid payment bill is the client's turn, so the client is not waiting on us.
-  if (isUnpaidBill(t)) return null
+  if (!isWaitingOnUs(t)) return null
   const at = Date.parse(t.lastMessageAt)
   if (Number.isNaN(at)) return null
   return Math.max(0, Math.round((now.getTime() - at) / 60_000))
 }
 
-/** Most urgent first: SLA breached, then longest client wait, then oldest last message. */
+/** Most urgent first: SLA breached now, then longest client wait, then oldest last message. */
 export function sortTicketsBySlaLag(tickets: ConversationItem[], now: Date): ConversationItem[] {
   return [...tickets].sort((a, b) => {
-    if (a.slaBreached !== b.slaBreached) return a.slaBreached ? -1 : 1
+    const ba = isSlaBreachedNow(a)
+    const bb = isSlaBreachedNow(b)
+    if (ba !== bb) return ba ? -1 : 1
     const wa = ticketWaitMinutes(a, now)
     const wb = ticketWaitMinutes(b, now)
     if (wa !== wb) {

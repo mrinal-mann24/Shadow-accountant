@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { ConversationItem, MessageItem } from '@/lib/data/types'
+import { isSlaBreachedNow, isWaitingOnUs } from '@/lib/data/waiting-side'
 import {
   buildTimeline,
   countBySide,
@@ -107,6 +108,23 @@ describe('waiting side', () => {
     expect(waitingSide(ticket('3', { openedBy: 'incoming', lastMessageDirection: 'outgoing' }))).toBe('us')
     expect(waitingSide(ticket('4', { openedBy: 'incoming', lastMessageDirection: 'incoming' }))).toBe('us')
     expect(waitingSide(ticket('5', { openedBy: 'outgoing', lastMessageDirection: null }))).toBe('us')
+  })
+  it('isWaitingOnUs: only an open ticket on our side where the client spoke last', () => {
+    expect(isWaitingOnUs(ticket('1', { openedBy: 'incoming', lastMessageDirection: 'incoming' }))).toBe(true)
+    expect(isWaitingOnUs(ticket('2', { openedBy: 'outgoing', lastMessageDirection: 'incoming' }))).toBe(true)
+    expect(isWaitingOnUs(ticket('3', { openedBy: 'incoming', lastMessageDirection: 'outgoing' }))).toBe(false)
+    expect(isWaitingOnUs(ticket('4', { openedBy: 'outgoing', lastMessageDirection: 'outgoing' }))).toBe(false)
+    expect(isWaitingOnUs(ticket('5', { lastMessageDirection: null }))).toBe(false)
+    expect(isWaitingOnUs(ticket('6', { lastMessageDirection: 'incoming', status: 'closed' }))).toBe(false)
+    const unpaid = { period: '2026-12-01', quote: 'QT-1', paidAt: null }
+    expect(isWaitingOnUs(ticket('7', { openedBy: 'outgoing', lastMessageDirection: 'incoming', bill: unpaid }))).toBe(false)
+  })
+  it('isSlaBreachedNow: the stored flag counts only while the client is still waiting on us', () => {
+    expect(isSlaBreachedNow(ticket('1', { slaBreached: true, lastMessageDirection: 'incoming' }))).toBe(true)
+    // Our team replied after the breach: sla_breached stays set as history, but it is not breached now.
+    expect(isSlaBreachedNow(ticket('2', { slaBreached: true, lastMessageDirection: 'outgoing' }))).toBe(false)
+    expect(isSlaBreachedNow(ticket('3', { slaBreached: true, lastMessageDirection: 'incoming', status: 'closed' }))).toBe(false)
+    expect(isSlaBreachedNow(ticket('4', { slaBreached: false, lastMessageDirection: 'incoming' }))).toBe(false)
   })
   it('countBySide counts open tickets only', () => {
     expect(

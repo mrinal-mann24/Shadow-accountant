@@ -242,6 +242,7 @@ export function supabaseTeamsStore(db?: SupabaseClient<Database>): TeamsStore {
         lastMessageDirection: t.last_message_direction,
         vaId,
         vaName,
+        // Stored history flag, not "breached now": see TicketForCard.slaBreached.
         slaBreached: t.sla_breached,
       }
       return card

@@ -1,4 +1,5 @@
 // Pure helpers for the Home header and KPI row. Server-safe (no 'use client'), unit tested. Times are IST.
+import { isWaitingOnUs, type TurnFields } from '@/lib/data/waiting-side'
 
 const TZ = 'Asia/Kolkata'
 
@@ -56,15 +57,13 @@ export function homeWindowStart(now: Date): Date {
 }
 
 /**
- * Open tickets for "Needs you now": the client sent the last message, inside the Home window. A ticket where our
- * team spoke last, or that went quiet before the window, stays on the Tickets page.
+ * Tickets for "Needs you now": the client is waiting on us (isWaitingOnUs) and their last message is inside the Home
+ * window. A ticket where our team spoke last, one waiting on the client (an unpaid bill included), or one that went
+ * quiet before the window stays on the Tickets page.
  */
-export function needsYouNow<T extends { lastMessageDirection: string | null; lastMessageAt: string }>(
-  tickets: T[],
-  now: Date,
-): T[] {
+export function needsYouNow<T extends TurnFields & { lastMessageAt: string }>(tickets: T[], now: Date): T[] {
   const since = homeWindowStart(now).getTime()
-  return tickets.filter((t) => t.lastMessageDirection === 'incoming' && Date.parse(t.lastMessageAt) >= since)
+  return tickets.filter((t) => isWaitingOnUs(t) && Date.parse(t.lastMessageAt) >= since)
 }
 
 /** Missed items, and open items whose due time has passed. Same rule as the "Overdue" badge on follow-ups. */

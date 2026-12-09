@@ -4,7 +4,7 @@ import { ticketWaitMinutes } from '@/components/accountant/logic'
 import { billChip, ticketClosedLabel, wantsSuggestedReply } from '@/components/tickets/logic'
 import { createFakeSupabase } from '@/lib/data/testing/fake-supabase'
 import type { ConversationItem } from '@/lib/data/types'
-import { waitingSide } from '@/lib/data/waiting-side'
+import { isSlaBreachedNow, isWaitingOnUs, waitingSide } from '@/lib/data/waiting-side'
 import { billsForTickets } from './bill-reader'
 import { billKeys, billPaidAt, isUnpaidBill, matchBill, type BillRow } from './bill-tickets'
 
@@ -55,6 +55,8 @@ describe('whose turn on a bill ticket', () => {
     const t = ticket({ bill: { period: '2026-12-01', quote: 'QT-000900', paidAt: null } })
     expect(isUnpaidBill(t)).toBe(true)
     expect(waitingSide(t)).toBe('client')
+    expect(isWaitingOnUs(t)).toBe(false)
+    expect(isSlaBreachedNow({ ...t, slaBreached: true })).toBe(false)
     expect(ticketWaitMinutes(t, now)).toBeNull()
     expect(billChip(t)).toEqual({ tone: 'pending', label: 'Payment pending, QT-000900' })
     expect(wantsSuggestedReply(t)).toBe(false)
@@ -62,6 +64,7 @@ describe('whose turn on a bill ticket', () => {
 
   it('an ordinary ticket where the client spoke last stays on us', () => {
     expect(waitingSide(ticket())).toBe('us')
+    expect(isWaitingOnUs(ticket())).toBe(true)
     expect(ticketWaitMinutes(ticket(), now)).toBeGreaterThan(0)
     expect(billChip(ticket())).toBeNull()
   })

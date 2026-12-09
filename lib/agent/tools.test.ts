@@ -176,6 +176,25 @@ describe('getTickets / getFiles / getMeetings / getClientProfile', () => {
     expect(breached.items.map((i: { citation: { id: string } }) => i.citation.id)).toEqual(['t2'])
   })
 
+  it('listTicketsAcross: an open ticket our team answered after the breach is not past SLA now; a closed one keeps its history', async () => {
+    const scope: ChatScope = { clients: [{ id: 'c1', name: 'DTRH', accountant: 'Puneeth' }], fixedClientId: null, allClients: true }
+    const waiting = { ...ticket, id: 'waiting', slaBreached: true }
+    const replied = { ...ticket, id: 'replied', slaBreached: true, lastMessageDirection: 'outgoing' }
+    const open = await run(
+      setup(scope, { listConversations: vi.fn(async () => [waiting, replied]) }).tools.listTicketsAcross,
+      { slaBreachedOnly: true },
+    )
+    expect(open.items.map((i: { citation: { id: string } }) => i.citation.id)).toEqual(['waiting'])
+    const all = await run(setup(scope, { listConversations: vi.fn(async () => [waiting, replied]) }).tools.listTicketsAcross, {})
+    expect(all.items.map((i: { slaBreached: boolean }) => i.slaBreached)).toEqual([true, false])
+    const closed = { ...replied, id: 'closed', status: 'closed' }
+    const past = await run(
+      setup(scope, { listConversations: vi.fn(async () => [closed]) }).tools.listTicketsAcross,
+      { status: 'closed', slaBreachedOnly: true },
+    )
+    expect(past.items.map((i: { citation: { id: string } }) => i.citation.id)).toEqual(['closed'])
+  })
+
   it('listTicketsAcross names the known accountants when the name matches none, and refuses a locked chat', async () => {
     const scope: ChatScope = { clients: [{ id: 'c1', name: 'DTRH', accountant: 'Ajith' }], fixedClientId: null, allClients: false }
     const listConversations = vi.fn(async () => [ticket])

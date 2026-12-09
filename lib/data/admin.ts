@@ -15,7 +15,7 @@ import type {
   TeamOverview,
 } from './types'
 import { summariseVerdicts } from './usage'
-import { waitingSide } from './waiting-side'
+import { isSlaBreachedNow, isWaitingOnUs } from './waiting-side'
 
 export const PROCESSING_PENDING = 'pending'
 export const PROCESSING_FAILED = 'failed'
@@ -44,10 +44,12 @@ export function buildTeamOverview(
       name: v.va_name,
       status: v.status,
       clientCount: mine.length,
-      // Waiting on us only: a ticket where we asked the client and they have not answered is not the team's load.
-      openTickets: myTickets.filter((t) => waitingSide(t) === 'us').length,
+      // Waiting on us (isWaitingOnUs, same as Home and the Tickets waiting clock): the client spoke last and needs our
+      // reply. A ticket where our team spoke last, or an unpaid bill, is not counted.
+      openTickets: myTickets.filter(isWaitingOnUs).length,
       openEscalations: myTickets.filter((t) => t.tag === ESCALATION_TAG).length,
-      slaBreachedOpen: myTickets.filter((t) => t.slaBreached).length,
+      // Past SLA with the client still waiting: a breach our team has since answered is history, not load.
+      slaBreachedOpen: myTickets.filter(isSlaBreachedNow).length,
       unansweredClients: mine.filter((c) => (c.unansweredCount ?? 0) > 0).length,
       avgServiceScore: avg,
     }

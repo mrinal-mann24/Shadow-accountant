@@ -9,7 +9,6 @@ import {
   NO_BUCKET_LABEL,
   sortTicketsBySlaLag,
   ticketReadOnlyNote,
-  ticketWaitMinutes,
 } from '@/components/accountant/logic'
 import { TicketList } from '@/components/accountant/ticket-list'
 import { ActivityFeed } from '@/components/accountant/activity-feed'
@@ -29,7 +28,7 @@ import type { AppUser } from '@/lib/auth/types'
 import { getClientBucket } from '@/lib/buckets'
 import { listClients, listConversations, listDueFollowUps, listRecentActivity } from '@/lib/data'
 import { groupClients, subgroupCount } from '@/lib/data/client-groups'
-import { waitingSide } from '@/lib/data/waiting-side'
+import { isWaitingOnUs } from '@/lib/data/waiting-side'
 import type { FollowUpView } from '@/lib/followups/types'
 
 export const metadata: Metadata = { title: 'Home' }
@@ -70,10 +69,7 @@ export default async function HomePage() {
   const buckets = new Map(await Promise.all(clients.map(async (c) => [c.id, await getClientBucket(c.id)] as const)))
   // Home works the team's own queue for this week: the client spoke last, inside the Home window. Everything else
   // (waiting on a client, our reply last, quiet for longer) stays on the Tickets page.
-  const ourTickets = needsYouNow(
-    openTickets.filter((t) => waitingSide(t) === 'us'),
-    now,
-  )
+  const ourTickets = needsYouNow(openTickets, now)
   const onTickets = openTickets.length - ourTickets.length
   const kpis = computeHomeKpis(clients, ourTickets)
   // Same rule as the Clients page: active HubSpot deals, subgroups counted inside their main group.
@@ -84,7 +80,7 @@ export default async function HomePage() {
 
   const followUpsDue = dueFollowUps?.length ?? null
   const overdue = dueFollowUps ? countOverdue(dueFollowUps, now) : 0
-  const firstWaiting = tickets.find((t) => ticketWaitMinutes(t, now) !== null)?.clientName ?? null
+  const firstWaiting = tickets.find(isWaitingOnUs)?.clientName ?? null
   const nudge = homeNudge({
     waitingClients: kpis.unanswered,
     firstWaitingClient: firstWaiting,

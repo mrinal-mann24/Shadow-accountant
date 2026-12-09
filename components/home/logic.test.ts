@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import type { TurnFields } from '@/lib/data/waiting-side'
 import { countOverdue, greeting, homeNudge, homeWindowStart, istDateLine, needsYouNow } from './logic'
 
 describe('homeWindowStart', () => {
@@ -14,12 +15,15 @@ describe('homeWindowStart', () => {
 })
 
 describe('needsYouNow', () => {
-  it('keeps tickets where the client spoke last inside the window', () => {
+  it('keeps tickets where the client is waiting on us inside the window', () => {
     const now = new Date('2026-12-04T05:30:00Z')
-    const t = (id: string, lastMessageDirection: string | null, lastMessageAt: string) => ({
+    const t = (id: string, lastMessageDirection: string | null, lastMessageAt: string, o: Partial<TurnFields> = {}) => ({
       id,
+      status: 'open',
+      openedBy: 'incoming',
       lastMessageDirection,
       lastMessageAt,
+      ...o,
     })
     const out = needsYouNow(
       [
@@ -28,6 +32,12 @@ describe('needsYouNow', () => {
         t('ours', 'outgoing', '2026-12-04T05:00:00.000Z'),
         t('none', null, '2026-12-04T05:00:00.000Z'),
         t('today', 'incoming', '2026-12-04T05:00:00.000Z'),
+        t('closed', 'incoming', '2026-12-04T05:00:00.000Z', { status: 'closed' }),
+        // The client said "ok" on an unpaid bill: their turn (to pay), not ours.
+        t('bill', 'incoming', '2026-12-04T05:00:00.000Z', {
+          openedBy: 'outgoing',
+          bill: { period: '2026-12-01', quote: 'QT-1', paidAt: null },
+        }),
       ],
       now,
     )

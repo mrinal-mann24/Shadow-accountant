@@ -247,6 +247,47 @@ describe('messageEvents', () => {
   it('returns nothing for no messages', () => {
     expect(messageEvents([], { now: NOW, slaMinutes: 60 })).toEqual([])
   })
+
+  describe('client acks and promises (specs/ticket-reply-state.md)', () => {
+    const say = (ageMs: number, direction: 'incoming' | 'outgoing', body: string): MetricMessage => ({ at: ago(ageMs), direction, body })
+    const opts = { now: NOW, slaMinutes: 60 }
+
+    it('a trailing run of only acks and promises is not unanswered', () => {
+      expect(messageEvents([say(5 * H, 'outgoing', 'GSTR-3B filed'), say(4 * H, 'incoming', 'Ok thanks')], opts)).toEqual([])
+      expect(messageEvents([say(3 * H, 'incoming', 'Done'), say(2 * H, 'incoming', 'Will share the rest tomorrow')], opts)).toEqual([])
+    })
+
+    it('one message that needs a reply makes the whole run unanswered, from its first message', () => {
+      expect(messageEvents([say(3 * H, 'incoming', 'Ok'), say(2 * H, 'incoming', 'Why is GST different')], opts)).toEqual([
+        { kind: 'unanswered', at: ago(3 * H) },
+      ])
+      expect(messageEvents([say(3 * H, 'incoming', 'Why is GST different'), say(2 * H, 'incoming', 'Ok')], opts)).toEqual([
+        { kind: 'unanswered', at: ago(3 * H) },
+      ])
+    })
+
+    it('a new run after a reply starts clean', () => {
+      const msgs = [say(9 * H, 'incoming', 'Please share the ledger'), say(8 * H, 'outgoing', 'Shared'), say(2 * H, 'incoming', 'Thanks')]
+      expect(messageEvents(msgs, opts)).toEqual([{ kind: 'lag', at: ago(9 * H), lagMinutes: 60 }])
+    })
+
+    it('a run of only acks gets no lag when our team writes later', () => {
+      expect(messageEvents([say(10 * H, 'incoming', 'Ok'), say(4 * H, 'outgoing', 'Noted')], opts)).toEqual([])
+      expect(messageEvents([say(30 * H, 'incoming', 'Done'), say(30 * H - 60_000, 'incoming', 'Will share the rest tomorrow'), say(2 * H, 'outgoing', 'Thanks')], opts)).toEqual([])
+    })
+
+    it('an ack then a needs_reply in one run counts its lag from the first message', () => {
+      expect(messageEvents([say(10 * H, 'incoming', 'Ok'), say(9 * H, 'incoming', 'Why is GST different'), say(4 * H, 'outgoing', 'Checking')], opts)).toEqual([
+        { kind: 'lag', at: ago(10 * H), lagMinutes: 360 },
+      ])
+    })
+
+    it('a needs_reply then an ack in one run counts its lag', () => {
+      expect(messageEvents([say(10 * H, 'incoming', 'Why is GST different'), say(9 * H, 'incoming', 'Ok'), say(4 * H, 'outgoing', 'Checking')], opts)).toEqual([
+        { kind: 'lag', at: ago(10 * H), lagMinutes: 360 },
+      ])
+    })
+  })
 })
 
 describe('ticketEvents', () => {

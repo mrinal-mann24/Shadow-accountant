@@ -27,7 +27,7 @@ const EMOJI = /[\p{Extended_Pictographic}\p{Emoji_Modifier}‍️⃣]/gu
 const HAS_EMOJI = /\p{Extended_Pictographic}/u
 
 /** Words that make up a short acknowledgement or greeting (English, Hinglish, a little Hindi). */
-const ACK_WORDS = new Set([
+export const ACK_WORDS = new Set([
   'ok', 'okay', 'okey', 'okie', 'okk', 'okkk', 'k', 'kk', 'oki',
   'thanks', 'thank', 'thanku', 'thankyou', 'thanx', 'thnx', 'thnks', 'thx', 'tq', 'ty', 'tysm',
   'you', 'u', 'so', 'much', 'very', 'a', 'lot', 'and',

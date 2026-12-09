@@ -20,6 +20,8 @@ export type PendingMessage = {
   sender_name: string | null
   message_timestamp: string
   whatsapp_group_id: string | null
+  /** The ticket the council attached it to (null until processed). Read with the recent window, no extra query. */
+  conversation_id?: string | null
 }
 
 export type StoredConversation = {
@@ -27,6 +29,8 @@ export type StoredConversation = {
   title: string | null
   summary: string
   last_message_at: string
+  /** Who spoke last on the ticket: 'incoming' means it is waiting on our team. Used by the team reply tie-break. */
+  last_message_direction: string | null
   message_count: number
   closed_at: string | null
 }
@@ -92,8 +96,8 @@ export interface CouncilStore {
 }
 
 const MESSAGE_COLUMNS =
-  'message_id, client_id, body, direction, sender_phone, sender_name, message_timestamp, whatsapp_group_id'
-const CONVERSATION_COLUMNS = 'id, title, summary, last_message_at, message_count, closed_at'
+  'message_id, client_id, body, direction, sender_phone, sender_name, message_timestamp, whatsapp_group_id, conversation_id'
+const CONVERSATION_COLUMNS = 'id, title, summary, last_message_at, last_message_direction, message_count, closed_at'
 
 function fail(where: string, error: { message: string } | null): void {
   if (error) throw new Error(`council ${where}: ${error.message}`)
@@ -123,7 +127,7 @@ export function supabaseCouncilStore(db: SupabaseClient<Database>): CouncilStore
         .order('message_id', { ascending: true })
         .range(offset, offset + limit - 1)
       fail('pending messages', error)
-      return (data ?? []).filter((m): m is PendingMessage => m.client_id !== null)
+      return (data ?? []).flatMap((m): PendingMessage[] => (m.client_id !== null ? [{ ...m, client_id: m.client_id }] : []))
     },
 
     async existingVerdicts(messageIds) {
@@ -216,7 +220,7 @@ export function supabaseCouncilStore(db: SupabaseClient<Database>): CouncilStore
     },
 
     async getConversation(id) {
-      const { data, error } = await db.from('conversations').select('id, title, summary, last_message_at, message_count, closed_at, status').eq('id', id).maybeSingle()
+      const { data, error } = await db.from('conversations').select('id, title, summary, last_message_at, last_message_direction, message_count, closed_at, status').eq('id', id).maybeSingle()
       fail('get conversation', error)
       return data ?? null
     },

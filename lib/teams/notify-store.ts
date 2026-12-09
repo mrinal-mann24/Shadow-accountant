@@ -4,7 +4,8 @@ import type { Database } from '@/lib/db/types'
 import { isActiveClient } from '@/lib/data/client-status'
 import { closedByMap } from '@/lib/data/conversations'
 import { billsForTickets } from '@/lib/payments/bill-reader'
-import { isUnpaidBill } from '@/lib/payments/bill-tickets'
+import type { TicketBill } from '@/lib/payments/bill-tickets'
+import { isWaitingOnUs } from '@/lib/data/waiting-side'
 import type { ClosedBy } from '@/lib/data/types'
 import { isAutoTouchText } from '@/lib/touches/templates'
 import type { TicketForCard } from './types'
@@ -36,7 +37,10 @@ export interface NotifyReads {
   pilotClients(): Promise<PilotClient[]>
   /** status open, created_at >= createdSince AND opened_at >= openedSince. */
   newTickets(clients: PilotClient[], o: { createdSince: string; openedSince: string } & ReadWarn): Promise<TicketForCard[]>
-  /** status open, last_message_direction 'incoming', last_message_at >= lastMessageSince. */
+  /**
+   * The client is waiting on us (isWaitingOnUs: open, last_message_direction 'incoming', not an unpaid bill), with
+   * last_message_at >= lastMessageSince.
+   */
   waitingTickets(clients: PilotClient[], o: { lastMessageSince: string } & ReadWarn): Promise<TicketForCard[]>
   /** uploaded_at >= uploadedSince, oldest first. */
   newUploads(clientIds: string[], o: { uploadedSince: string } & ReadWarn): Promise<UploadForNotify[]>
@@ -137,6 +141,7 @@ export function supabaseNotifyReads(db: SupabaseClient<Database>): NotifyReads {
         lastMessageDirection: r.last_message_direction,
         vaId,
         vaName: vaId ? (names.get(vaId) ?? null) : null,
+        // Stored history flag, not "breached now": see TicketForCard.slaBreached.
         slaBreached: r.sla_breached,
       }
     })
@@ -189,23 +194,28 @@ export function supabaseNotifyReads(db: SupabaseClient<Database>): NotifyReads {
         .limit(MAX_ROWS)
       fail('waiting tickets', error)
       warnIfCapped('waiting tickets', data, o)
-      // An unpaid payment bill is the client's turn even after their "ok": no "client waiting" nudge for it
+      // The SQL already keeps open tickets where the client spoke last; the shared rule makes the final call, so an
+      // unpaid payment bill (the client's turn even after their "ok") gets no "client waiting" nudge
       // (specs/payment-bill-tickets.md). A failed bill read keeps the old behaviour rather than drop reminders.
       const rows = data ?? []
-      let unpaid = new Set<string>()
+      let bills = new Map<string, TicketBill>()
       try {
-        const bills = await billsForTickets(
+        bills = await billsForTickets(
           db,
           rows.map((r) => ({ id: r.id, openedAt: r.opened_at, openedBy: r.opened_by })),
         )
-        unpaid = new Set([...bills].filter(([, b]) => isUnpaidBill({ bill: b })).map(([id]) => id))
       } catch (e) {
         console.error('[teams-notify] bill read failed, unpaid bills not filtered', e)
       }
-      return toCards(
-        rows.filter((r) => !unpaid.has(r.id)),
-        clients,
+      const waiting = rows.filter((r) =>
+        isWaitingOnUs({
+          status: r.status,
+          openedBy: r.opened_by,
+          lastMessageDirection: r.last_message_direction,
+          bill: bills.get(r.id),
+        }),
       )
+      return toCards(waiting, clients)
     },
 
     async repliedTickets(tickets) {

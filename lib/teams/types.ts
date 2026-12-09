@@ -115,6 +115,11 @@ export type TicketForCard = {
   lastMessageDirection: string | null // 'incoming' | 'outgoing'
   vaId: string | null // conversations.va_id, else clients.va_id
   vaName: string | null
+  /**
+   * The stored conversations.sla_breached history flag: set once the client waited past the SLA, never cleared when we
+   * reply. No card shows it today. Anything that shows or counts a breach must use isSlaBreachedNow
+   * (lib/data/waiting-side.ts).
+   */
   slaBreached: boolean
 }
 

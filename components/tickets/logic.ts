@@ -4,8 +4,7 @@ import { TAG_LABELS } from '@/components/accountant/ticket-intent'
 import { DEFAULT_TIMEZONE, ticketWaitMinutes } from '@/components/accountant/logic'
 import { TAGS, type Tag } from '@/lib/council/types'
 import type { ConversationItem, MessageItem } from '@/lib/data/types'
-import { waitingSide, type WaitingSide } from '@/lib/data/waiting-side'
-import { isUnpaidBill } from '@/lib/payments/bill-tickets'
+import { isSlaBreachedNow, isWaitingOnUs, waitingSide, type WaitingSide } from '@/lib/data/waiting-side'
 
 // ---------------------------------------------------------------- Ticket types strip
 
@@ -113,7 +112,7 @@ export function ticketUrgency(t: ConversationItem, now: Date): TicketUrgency {
   if (t.status !== 'open') return 'closed'
   const wait = ticketWaitMinutes(t, now)
   if (wait === null) return 'replied'
-  if (t.slaBreached) return 'breached'
+  if (isSlaBreachedNow(t)) return 'breached'
   return wait >= LONG_WAIT_MINUTES ? 'waiting-long' : 'waiting'
 }
 
@@ -166,12 +165,11 @@ export function findPlaceholders(text: string): string[] {
 }
 
 /**
- * Show the Suggested reply box: an open ticket where the client is waiting on us (their message is the latest). The
- * client being a pilot client with a style guide is checked on the server.
+ * Show the Suggested reply box: the client is waiting on us (isWaitingOnUs; not on an unpaid bill, which needs payment,
+ * not a reply). The client being a pilot client with a style guide is checked on the server.
  */
-export function wantsSuggestedReply(t: Pick<ConversationItem, 'status' | 'lastMessageDirection' | 'bill'>): boolean {
-  // An unpaid bill after the client's "ok" needs payment, not a reply from us.
-  return t.status === 'open' && t.lastMessageDirection === 'incoming' && !isUnpaidBill(t)
+export function wantsSuggestedReply(t: Pick<ConversationItem, 'status' | 'openedBy' | 'lastMessageDirection' | 'bill'>): boolean {
+  return isWaitingOnUs(t)
 }
 
 /** Title for a ticket, falling back to the start of the summary. */

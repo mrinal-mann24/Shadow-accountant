@@ -6,8 +6,9 @@ import { DEFAULT_SLA_MINUTES } from '@/lib/scoring'
 import { effectiveDirection, getTeamNumbers } from '@/lib/team'
 import { isAutoTouchText } from '@/lib/touches/templates'
 import type { Insert, Update } from '@/lib/db/types'
-import { combineVotes, validateVote } from './decide'
+import { breakTeamReplyTie, combineVotes, validateVote } from './decide'
 import { buildCouncilPrompt } from './prompt'
+import { keepsTurnAfter, teamAskedClient } from './reply-intent'
 import {
   supabaseCouncilStore,
   type CouncilClient,
@@ -275,7 +276,11 @@ export async function runCouncilJob(
       ])
       const a = validateVote(ra.vote, ctx)
       const b = validateVote(rb.vote, ctx)
-      const final = combineVotes(a, b)
+      const combined = combineVotes(a, b)
+      // A team reply the models split across two tickets goes to the one waiting on us (specs/ticket-reply-state.md).
+      // The rule is in the job's outcomes; the verdict row keeps both votes and the final ticket.
+      const final = isTeamReply(m, team) ? breakTeamReplyTie(combined, a, b, convs.open) : combined
+      if (final !== combined) console.info(`council: ${m.message_id}: ${final.rule} (${final.targetConversationId})`)
       const outcome: MessageOutcome = {
         message_id: m.message_id,
         client_id: m.client_id,
@@ -289,6 +294,7 @@ export async function runCouncilJob(
         outcome.conversation_id = await applyDecision({
           store, m, client, direction: ctx.message.direction, convs: [...convs.open, ...convs.recentlyClosed],
           ra, rb, a, b, final, at: now().toISOString(),
+          prevTeamBody: teamMessageBefore(recent, final.targetConversationId, team),
         })
         await store.upsertLog({
           message_id: m.message_id,
@@ -330,10 +336,38 @@ export async function runCouncilJob(
   return result
 }
 
-function touch(c: StoredConversation, m: PendingMessage, direction: 'incoming' | 'outgoing', at: string): Update<'conversations'> {
+/**
+ * The team message a client message may be answering, from the recent window already loaded for the prompt (no extra
+ * query): the latest message on the target ticket, and the message just before this one in the chat. Of those that
+ * are human team messages, the first that asks the client something wins, else the first one; null when neither is
+ * ours. Our automatic touches are not counted.
+ */
+export function teamMessageBefore(recent: PendingMessage[], ticketId: string | null, team: Set<string>): string | null {
+  const human = recent.filter((r) => !isAutoTouchText(r.body))
+  const onTicket = ticketId ? human.filter((r) => r.conversation_id === ticketId).at(-1) : undefined
+  const ours = [onTicket, human.at(-1)].filter((r): r is PendingMessage => !!r && isTeamReply(r, team))
+  return (ours.find((r) => teamAskedClient(r.body)) ?? ours[0])?.body ?? null
+}
+
+/**
+ * A client's ack or promise ("Done", "Will share tomorrow") does not put the ticket on us: it is added to the ticket
+ * but whose turn it is stays as it was (specs/ticket-reply-state.md). A bare "Yes" or "Ok" answering our question or
+ * request does put it on us (keepsTurnAfter). Every other message sets the direction.
+ */
+function keepsTurn(direction: 'incoming' | 'outgoing', body: string | null | undefined, prevTeamBody: string | null): boolean {
+  return direction === 'incoming' && keepsTurnAfter(prevTeamBody, body)
+}
+
+function touch(
+  c: StoredConversation,
+  m: PendingMessage,
+  direction: 'incoming' | 'outgoing',
+  at: string,
+  prevTeamBody: string | null,
+): Update<'conversations'> {
   return {
     last_message_at: later(c.last_message_at, m.message_timestamp),
-    last_message_direction: direction,
+    ...(keepsTurn(direction, m.body, prevTeamBody) ? {} : { last_message_direction: direction }),
     message_count: c.message_count + 1,
     updated_at: at,
   }
@@ -360,8 +394,10 @@ async function applyDecision(p: {
   b: Vote
   final: FinalDecision
   at: string
+  /** The team message the client may be answering (teamMessageBefore), for keepsTurn. */
+  prevTeamBody: string | null
 }): Promise<string | null> {
-  const { store, m, client, direction, convs, ra, rb, a, b, final, at } = p
+  const { store, m, client, direction, convs, ra, rb, a, b, final, at, prevTeamBody } = p
   const src = final.source === 'B' ? b : a
   const verdict = (finalConvId: string | null): Insert<'council_verdicts'> => ({
     message_id: m.message_id,
@@ -382,6 +418,8 @@ async function applyDecision(p: {
   })
 
   if (final.decision === 'new') {
+    // A new ticket always takes the opening message's direction, even for a client ack or promise: there is no
+    // earlier turn to keep, and the models judged it new work (specs/ticket-reply-state.md).
     const conversationId =
       (await store.findCouncilTicket(m.client_id, m.message_timestamp)) ??
       (await store.createConversation({
@@ -413,14 +451,14 @@ async function applyDecision(p: {
     case 'continue':
       conversationId = target!.id
       await store.updateConversation(conversationId, {
-        ...touch(target!, m, direction, at),
+        ...touch(target!, m, direction, at, prevTeamBody),
         ...(src.summary ? { summary: maskTaxIds(maskCredentials(src.summary)) } : {}),
       })
       break
     case 'close':
       conversationId = target!.id
       await store.updateConversation(conversationId, {
-        ...touch(target!, m, direction, at),
+        ...touch(target!, m, direction, at, prevTeamBody),
         status: 'closed',
         closed_at: m.message_timestamp,
       })
@@ -428,7 +466,7 @@ async function applyDecision(p: {
     case 'reopen':
       conversationId = target!.id
       await store.updateConversation(conversationId, {
-        ...touch(target!, m, direction, at),
+        ...touch(target!, m, direction, at, prevTeamBody),
         status: 'open',
         closed_at: null,
         ...(src.summary ? { summary: maskTaxIds(maskCredentials(src.summary)) } : {}),
@@ -447,6 +485,8 @@ async function applyDecision(p: {
  * than this message, which means the earlier update did not land (an applied update sets it to at least the
  * message time), so message_count is never bumped twice. The vote's new summary is not stored, so the
  * ticket keeps its current summary. A 'new' verdict always carries its ticket id (see applyDecision).
+ * The recent window is not read here, so the team message the client answered is not known: an ack or promise keeps
+ * the turn as in keepsTurnAfter with no team question (rare path, a crash between two writes).
  */
 export async function finishStoredVerdict(
   store: CouncilStore,
@@ -465,7 +505,7 @@ export async function finishStoredVerdict(
           : decision === 'reopen'
             ? { status: 'open', closed_at: null }
             : {}
-      await store.updateConversation(convId, { ...touch(c, m, direction, at), ...status })
+      await store.updateConversation(convId, { ...touch(c, m, direction, at, null), ...status })
     }
   }
   await store.markMessage(m.message_id, convId, at)

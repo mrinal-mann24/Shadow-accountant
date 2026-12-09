@@ -896,6 +896,35 @@ describe('runTeamsNotifyJob row limits', () => {
     await fewer.waitingTickets(CLIENTS, { lastMessageSince: ist('2026-11-10T00:00:00'), warn: (l) => none.push(l) })
     expect(none).toEqual([])
   })
+
+  it('supabaseNotifyReads waitingTickets leaves out an unpaid bill the client said "ok" to (isWaitingOnUs)', async () => {
+    const opened = ist('2026-11-16T09:00:00')
+    const row = (id: string, openedBy: string) => ({
+      id,
+      client_id: 'c1',
+      status: 'open',
+      opened_at: opened,
+      opened_by: openedBy,
+      created_at: opened,
+      last_message_at: ist('2026-11-16T10:00:00'),
+      last_message_direction: 'incoming',
+      va_id: 'va1',
+      sla_breached: false,
+      title: null,
+      summary: 's',
+      tag: null,
+    })
+    const db = createFakeSupabase({
+      conversations: [row('bill', 'outgoing'), row('asked', 'incoming')],
+      client_messages: [{ conversation_id: 'bill', message_timestamp: opened, body: 'Pay online: https://rzp.io/rzp/Bill1' }],
+      renewal_jobs: [
+        { billing_period: '2026-11-01', zoho_estimate_number: 'QT-1', razorpay_short_url: 'https://rzp.io/rzp/Bill1', paid_at: null, payment_date: null },
+      ],
+      vas: [{ va_id: 'va1', va_name: 'Asha' }],
+    }).client as unknown as SupabaseClient<Database>
+    const out = await supabaseNotifyReads(db).waitingTickets(CLIENTS, { lastMessageSince: ist('2026-11-10T00:00:00') })
+    expect(out.map((t) => t.id)).toEqual(['asked'])
+  })
 })
 
 describe('runTeamsNotifyJob files', () => {

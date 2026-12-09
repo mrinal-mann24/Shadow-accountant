@@ -196,6 +196,7 @@ export type AccountantWorkload = {
   name: string
   status: string | null
   clientCount: number
+  /** Open tickets waiting on us (isWaitingOnUs): the client wrote last. Shown as "waiting on us" on the Team page. */
   openTickets: number
   openEscalations: number
   slaBreachedOpen: number

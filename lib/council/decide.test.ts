@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { combineVotes, validateVote } from './decide'
+import { TEAM_REPLY_TIE_BREAK_RULE, breakTeamReplyTie, combineVotes, validateVote } from './decide'
 import type { Vote } from './types'
 
 function v(decision: Vote['decision'], target: string | null = null, extra: Partial<Vote> = {}): Vote {
@@ -90,5 +90,42 @@ describe('combineVotes', () => {
   it('anything else is no_action', () => {
     expect(combineVotes(v('new'), v('no_action'))).toMatchObject({ decision: 'no_action', agreed: false })
     expect(combineVotes(v('continue', 'x'), v('no_action'))).toMatchObject({ decision: 'no_action', agreed: false })
+  })
+})
+
+describe('breakTeamReplyTie (team replies only)', () => {
+  const t = (id: string, dir: string | null, at = '2026-11-10T10:00:00Z') => ({ id, last_message_direction: dir, last_message_at: at })
+  const tie = (open: ReturnType<typeof t>[], a = v('continue', 'x'), b = v('continue', 'y')) => breakTeamReplyTie(combineVotes(a, b), a, b, open)
+
+  it('picks the only candidate waiting on us, with that voter as the source', () => {
+    expect(tie([t('x', 'outgoing'), t('y', 'incoming')])).toEqual({
+      decision: 'continue', targetConversationId: 'y', agreed: false, source: 'B', rule: TEAM_REPLY_TIE_BREAK_RULE,
+    })
+    expect(tie([t('x', 'incoming'), t('y', 'outgoing')])).toMatchObject({ decision: 'continue', targetConversationId: 'x', source: 'A' })
+  })
+
+  it('picks the most recently active when both are waiting on us, A on an exact tie', () => {
+    expect(tie([t('x', 'incoming', '2026-11-10T10:00:00Z'), t('y', 'incoming', '2026-11-12T10:00:00Z')])).toMatchObject({ targetConversationId: 'y', source: 'B' })
+    expect(tie([t('x', 'incoming', '2026-11-12T10:00:00Z'), t('y', 'incoming', '2026-11-10T10:00:00Z')])).toMatchObject({ targetConversationId: 'x', source: 'A' })
+    expect(tie([t('x', 'incoming'), t('y', 'incoming')])).toMatchObject({ targetConversationId: 'x', source: 'A' })
+  })
+
+  it('keeps no_action when neither candidate is waiting on us, or a candidate is not an open ticket', () => {
+    expect(tie([t('x', 'outgoing'), t('y', null)])).toMatchObject({ decision: 'no_action', targetConversationId: null })
+    expect(tie([])).toMatchObject({ decision: 'no_action' })
+  })
+
+  it('leaves every other outcome unchanged', () => {
+    const open = [t('x', 'incoming'), t('y', 'incoming')]
+    for (const [a, b] of [
+      [v('continue', 'x'), v('continue', 'x')], // agreed
+      [v('close', 'x'), v('close', 'y')], // close needs agreement
+      [v('continue', 'x'), v('close', 'y')],
+      [v('continue', 'x'), v('no_action')],
+      [v('new'), v('no_action')],
+    ] as const) {
+      const final = combineVotes(a, b)
+      expect(breakTeamReplyTie(final, a, b, open)).toBe(final)
+    }
   })
 })

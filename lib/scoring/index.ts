@@ -7,7 +7,8 @@
 //   - every reply lag over 4h adds lag_over_4h; a lag over 24h also adds lag_over_24h (so a 30h lag = -2 + -6).
 //     Lags are wall-clock (not business time). Age = time since the client's first unanswered message in that run.
 //   - every currently unanswered incoming run (older than sla_minutes) adds `unanswered`, with NO decay:
-//     it is a current state, not history.
+//     it is a current state, not history. A run made only of client acks and promises ("Done", "Will share
+//     tomorrow") is not unanswered: nothing is owed (specs/ticket-reply-state.md).
 //   - every complaint ticket adds complaint_<fault> (fault us / neither / client; unknown fault counts as neither).
 //   - every escalation ticket at our fault adds escalation_us; escalations with another fault count as complaint_<fault>.
 //     Tickets that are still open get NO decay (current state); closed tickets decay by age since opened_at.
@@ -23,6 +24,7 @@
 //
 // prev / delta: prev comes from the existing client_scores row (see pickPrev), delta = score - prev.
 // top_reasons: up to 3 short reasons for the biggest negative contributors, grouped by kind.
+import { clientReplyIntent } from '@/lib/council/reply-intent'
 import type { ClientMetrics, MetricMessage } from '@/lib/metrics'
 
 /** SLA when settings 'sla_minutes' is missing or invalid. Used by the health score and the council. */
@@ -250,21 +252,30 @@ export function computeHealthScore(input: {
  * after a run ends it: lag = that reply time - first incoming time of the run (wall-clock minutes).
  * Outgoing messages with no run before them are proactive and add nothing.
  * A run still open at `now` is unanswered once its first message is older than slaMinutes (clock time, 24x7).
+ * A run where every message is a client ack or promise (clientReplyIntent) owes no reply: it adds neither a lag nor
+ * an unanswered event. One needs_reply message makes the whole run count, from its first message.
  */
 export function messageEvents(msgs: MetricMessage[], opts: { now: Date; slaMinutes: number }): ScoreEvent[] {
   const nowMs = opts.now.getTime()
   const sorted = msgs.filter((m) => m.at.getTime() <= nowMs).sort((a, b) => a.at.getTime() - b.at.getTime())
   const events: ScoreEvent[] = []
   let runStart: Date | null = null
+  let runOwesReply = false
   for (const m of sorted) {
     if (m.direction === 'incoming') {
-      if (!runStart) runStart = m.at
+      if (!runStart) {
+        runStart = m.at
+        runOwesReply = false
+      }
+      if (!runOwesReply) runOwesReply = clientReplyIntent(m.body) === 'needs_reply'
     } else if (runStart) {
-      events.push({ kind: 'lag', at: runStart, lagMinutes: (m.at.getTime() - runStart.getTime()) / 60_000 })
+      // A run of only acks and promises owed no reply, so our later message is not a slow reply ("Done", then our
+      // "thanks" a day later). Same rule as unanswered below.
+      if (runOwesReply) events.push({ kind: 'lag', at: runStart, lagMinutes: (m.at.getTime() - runStart.getTime()) / 60_000 })
       runStart = null
     }
   }
-  if (runStart && nowMs - runStart.getTime() >= opts.slaMinutes * 60_000) {
+  if (runStart && runOwesReply && nowMs - runStart.getTime() >= opts.slaMinutes * 60_000) {
     events.push({ kind: 'unanswered', at: runStart })
   }
   return events

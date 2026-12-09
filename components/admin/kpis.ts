@@ -7,7 +7,7 @@ export type TeamKpis = {
   /** Open tickets across every client (assigned or not). */
   openTickets: number
   openEscalations: number
-  /** Open tickets past SLA, on clients that have an accountant. */
+  /** Open tickets past SLA with the client still waiting on us (isSlaBreachedNow), on clients that have an accountant. */
   slaBreached: number
   /** Clients whose latest score shows a client message waiting for a reply. */
   unansweredClients: number

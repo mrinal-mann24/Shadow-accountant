@@ -74,3 +74,37 @@ export function combineVotes(a: Vote, b: Vote): FinalDecision {
     rule: `disagree (${a.decision} vs ${b.decision}): no action`,
   }
 }
+
+/** An open ticket as the tie-break sees it: whose turn it is and when it last moved. */
+export type TieBreakTicket = { id: string; last_message_at: string; last_message_direction: string | null }
+
+export const TEAM_REPLY_TIE_BREAK_RULE = 'continue vs continue on different tickets, team reply: the ticket waiting on us'
+
+/**
+ * Team replies only (outgoing and not an automatic touch; the caller checks). Both models say the reply continues a
+ * ticket but name different ones, so combineVotes gives no_action and the client's ticket stays "waiting on us"
+ * although we answered. Link the reply to the candidate that is waiting on us (last_message_direction 'incoming'):
+ * the only one if one qualifies, the most recently active if both do (A on an exact tie), and keep no_action if
+ * neither does. Any other outcome is returned unchanged. Client messages never use this: they need both to agree.
+ * Spec: specs/ticket-reply-state.md.
+ */
+export function breakTeamReplyTie(final: FinalDecision, a: Vote, b: Vote, open: readonly TieBreakTicket[]): FinalDecision {
+  const ta = a.target_conversation_id
+  const tb = b.target_conversation_id
+  if (final.decision !== 'no_action' || a.decision !== 'continue' || b.decision !== 'continue' || !ta || !tb || ta === tb) {
+    return final
+  }
+  const waiting = (id: string) => open.find((c) => c.id === id && c.last_message_direction === 'incoming')
+  const ca = waiting(ta)
+  const cb = waiting(tb)
+  const pick =
+    ca && cb ? (Date.parse(cb.last_message_at) > Date.parse(ca.last_message_at) ? 'B' : 'A') : ca ? 'A' : cb ? 'B' : null
+  if (!pick) return final
+  return {
+    decision: 'continue',
+    targetConversationId: pick === 'A' ? ta : tb,
+    agreed: false,
+    source: pick,
+    rule: TEAM_REPLY_TIE_BREAK_RULE,
+  }
+}
