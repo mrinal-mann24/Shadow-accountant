@@ -17,6 +17,12 @@ export const FIRST_TOUCH_OFFICE: Record<'query' | 'question' | 'compliance' | 'd
 /** Outside office hours the first touch is the same for every type (team decision, 3 Dec 2026). */
 export const FIRST_TOUCH_AFTER_HOURS = 'Will revert back on the next working day.'
 
+/**
+ * Monday to Friday before 09:30 IST the team is in later the same day, so "next working day" would be wrong
+ * (10 Dec 2026: an 8:05 AM Wednesday message got "next working day").
+ */
+export const FIRST_TOUCH_BEFORE_OFFICE = 'Will check and revert back once we are in office.'
+
 /** Holding reply: sent once per ask when the client adds more after the first touch and before our team replies. */
 export const HOLDING_OFFICE: readonly string[] = ['Noted.']
 export const HOLDING_AFTER_HOURS: readonly string[] = ['Noted.']
@@ -56,11 +62,20 @@ export const OFFICE_OPEN_MIN = 9 * 60 + 30
 export const OFFICE_CLOSE_MIN = 18 * 60 + 30
 const IST_OFFSET_MIN = 330
 
-export function isOfficeHours(at: Date): boolean {
+function istDayAndMinutes(at: Date): { day: number; mins: number } {
   const ist = new Date(at.getTime() + IST_OFFSET_MIN * 60_000)
-  const day = ist.getUTCDay()
-  const mins = ist.getUTCHours() * 60 + ist.getUTCMinutes()
+  return { day: ist.getUTCDay(), mins: ist.getUTCHours() * 60 + ist.getUTCMinutes() }
+}
+
+export function isOfficeHours(at: Date): boolean {
+  const { day, mins } = istDayAndMinutes(at)
   return day >= 1 && day <= 5 && mins >= OFFICE_OPEN_MIN && mins < OFFICE_CLOSE_MIN
+}
+
+/** Monday to Friday, before office opens (00:00 to 09:29 IST): the team is in later the same day. */
+export function isBeforeOfficeOnWorkday(at: Date): boolean {
+  const { day, mins } = istDayAndMinutes(at)
+  return day >= 1 && day <= 5 && mins < OFFICE_OPEN_MIN
 }
 
 /** Stable small hash, so the same ask always gets the same holding wording. */
@@ -74,7 +89,7 @@ function pick<T>(list: readonly T[], key: string): T {
 export function touchText(kind: TouchKind, label: TouchLabel, now: Date, askId: string): string {
   const office = isOfficeHours(now)
   if (kind === 'holding') return pick(office ? HOLDING_OFFICE : HOLDING_AFTER_HOURS, askId)
-  if (!office) return FIRST_TOUCH_AFTER_HOURS
+  if (!office) return isBeforeOfficeOnWorkday(now) ? FIRST_TOUCH_BEFORE_OFFICE : FIRST_TOUCH_AFTER_HOURS
   if (label === 'query' || label === 'question' || label === 'compliance' || label === 'data') return FIRST_TOUCH_OFFICE[label]
   throw new Error(`touchText: no first touch for label ${label}`)
 }
@@ -90,6 +105,7 @@ const SHORT_TEXTS = new Set(
   [
     ...Object.values(FIRST_TOUCH_OFFICE),
     FIRST_TOUCH_AFTER_HOURS,
+    FIRST_TOUCH_BEFORE_OFFICE,
     ...HOLDING_OFFICE,
     ...HOLDING_AFTER_HOURS,
     ...RETIRED_SHORT_TEXTS,

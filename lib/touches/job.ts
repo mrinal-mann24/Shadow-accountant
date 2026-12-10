@@ -1,6 +1,6 @@
 import 'server-only'
 import type { JobResult } from '@/lib/jobs/guard'
-import { classifyMessages, type ClassifyItem } from './classify'
+import { classifyMessages, CONTEXT_MAX_AGE_MS, CONTEXT_MESSAGES, type ClassifyItem } from './classify'
 import { ruleLabel } from './classify-rules'
 import { claimTouch, pruneLedger, recordResult } from './ledger'
 import { buildAsks, confirmTouches, entryForOpenAsk, planTouches, type TouchSkip } from './plan'
@@ -118,13 +118,26 @@ export function messagesToLabel(
   })
 }
 
-/** ClassifyItems with the two messages before each one in the group (any sender) as context. Raw text: classify masks it. */
+/**
+ * ClassifyItems with up to CONTEXT_MESSAGES messages before each one in the group as context: client and human team
+ * messages only (our automatic touches would crowd out the real ones), and none older than CONTEXT_MAX_AGE_MS before
+ * it. Raw text: classify masks it.
+ */
 export function classifyItems(groupSorted: TouchMessage[], targets: TouchMessage[]): ClassifyItem[] {
   const index = new Map(groupSorted.map((m, i) => [m.id, i]))
   return targets.map((m) => {
     const i = index.get(m.id) ?? 0
+    const at = Date.parse(m.at)
+    const recent = (b: TouchMessage) => {
+      const t = Date.parse(b.at)
+      return Number.isNaN(at) || (!Number.isNaN(t) && at - t <= CONTEXT_MAX_AGE_MS)
+    }
     // Who sent each earlier message, so the labeller can tell a client answering our team from a new ask.
-    const before = groupSorted.slice(Math.max(0, i - 2), i).map((b) => `${b.from === 'client' ? 'Client' : 'Our team'}: ${b.body}`)
+    const before = groupSorted
+      .slice(0, i)
+      .filter((b) => b.from !== 'touch' && recent(b))
+      .slice(-CONTEXT_MESSAGES)
+      .map((b) => `${b.from === 'client' ? 'Client' : 'Our team'}: ${b.body}`)
     return { id: m.id, body: m.body, messageType: m.messageType, before }
   })
 }

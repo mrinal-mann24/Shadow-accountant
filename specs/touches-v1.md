@@ -9,8 +9,11 @@ Contracts: `lib/touches/types.ts`, `lib/touches/templates.ts` (exact approved te
 1. **First touch.** When a client sends a query, question, compliance item or document in their main WhatsApp group,
    and no human team reply comes within **5 minutes**, Shadow sends one acknowledgement in the group. Office hours
    (Mon to Fri, 9:30 to 18:30 IST, decided at send time): a message per type. Outside office hours: one message for
-   all types. Texts in `templates.ts`. Never for OTPs, ok / thanks / greetings, forwarded GST portal or bank messages,
-   or client staff chat.
+   all types, except Mon to Fri before 9:30, which says "once we are in office" (10 Dec 2026). Texts in
+   `templates.ts`. Never for OTPs, ok / thanks / greetings, forwarded GST portal or bank messages, client staff chat,
+   call or meeting logistics ("please add me", "are you joining"), or a client message within **30 minutes** of a
+   human team message (was 15 until 10 Dec 2026: Down The Rabbit Hole got "Will check and revert back shortly" for
+   "Please add me" 17 minutes after our team shared a call link).
 2. **Holding reply.** After a first touch, if the client adds another query, question, compliance item or document and
    no human team reply comes within 5 minutes of it, Shadow sends one short human-sounding holding reply. Once per ask.
 3. **Team reply stops the bot.** Any human team message in the group ends the ask: no more automatic messages for it.
@@ -57,8 +60,8 @@ failed (a missed message is preferred over a duplicate). Prune entries older tha
 
 Rules first (pure): file with no caption = data; OTP / bare code = otp; ok / thanks / greeting / emoji = ack;
 forwarded GST portal or bank notification ("filed successfully", "ARN", "Dear Taxpayer", "GSTN", bank debit / credit
-alerts) = other. Everything else: one model call per batch (OPENROUTER_MODEL_A, temperature 0) with the 2 earlier
-messages as context, text masked with `lib/ai/redact` first, message text fenced and treated as untrusted data.
+alerts) = other. Everything else: one model call per batch (OPENROUTER_MODEL_A, temperature 0) with the 5 earlier
+messages as context (2 until 10 Dec 2026; client and human team messages only, none over 2 hours older), text masked with `lib/ai/redact` first, message text fenced and treated as untrusted data.
 Model failure: the message stays unlabelled and gets no touch this run (retried next run while young enough).
 3 Dec 2026 (live): a client text reply that answers, confirms, explains or disputes something our team asked or raised
 ("Seperate revenue stream", "The CS made that payment on our behalf") is ack: no touch, the team is already in that

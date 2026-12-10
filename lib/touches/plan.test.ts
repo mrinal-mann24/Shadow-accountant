@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { claimTouch, emptyLedger, recordResult } from './ledger'
 import { buildAsks, confirmTouches, planTouches } from './plan'
-import { FIRST_TOUCH_AFTER_HOURS, FIRST_TOUCH_OFFICE, HOLDING_AFTER_HOURS, HOLDING_OFFICE } from './templates'
+import { FIRST_TOUCH_AFTER_HOURS, FIRST_TOUCH_BEFORE_OFFICE, FIRST_TOUCH_OFFICE, HOLDING_AFTER_HOURS, HOLDING_OFFICE } from './templates'
 import type { Ledger, SentTouch, TouchLabel, TouchMessage } from './types'
 
 const CLIENT = '11111111-1111-4111-8111-111111111111'
@@ -134,21 +134,32 @@ describe('planTouches: first touch', () => {
     expect(r.skipped).toEqual([{ messageId: 'a', reason: 'team replied' }])
   })
 
-  it('sends nothing for a client message within 15 minutes after a team message (HealthyChef, 4 Dec)', () => {
+  it('sends nothing for a client message within 30 minutes after a team message (HealthyChef, 4 Dec)', () => {
     // Our invoice at minute 0, the client's payment receipt a minute later.
     const r = plan({ messages: [msg('t1', 0, 'team'), msg('r', 1)], labels: { r: 'data' }, nowMinute: 7 })
     expect(r.planned).toEqual([])
     expect(r.skipped).toEqual([{ messageId: 'r', reason: 'team active' }])
   })
 
-  it('still plans a first touch for a client message more than 15 minutes after the team message', () => {
-    const r = plan({ messages: [msg('t1', 0, 'team'), msg('a', 16)], labels: { a: 'query' }, nowMinute: 22 })
+  it('sends nothing 17 minutes after our team shared a call link (Down The Rabbit Hole, 9 Dec)', () => {
+    // 11:02 our "Shall we connect @ 11:15", client acks, 11:19 "Please add me": the team was running the call.
+    const r = plan({
+      messages: [msg('t1', 0, 'team'), msg('s', 2), msg('y', 17), msg('p', 17)],
+      labels: { s: 'ack', y: 'ack', p: 'query' },
+      nowMinute: 22,
+    })
+    expect(r.planned).toEqual([])
+    expect(r.skipped).toContainEqual({ messageId: 'p', reason: 'team active' })
+  })
+
+  it('still plans a first touch for a client message more than 30 minutes after the team message', () => {
+    const r = plan({ messages: [msg('t1', 0, 'team'), msg('a', 31)], labels: { a: 'query' }, nowMinute: 37 })
     expect(r.planned).toHaveLength(1)
     expect(r.planned[0]).toMatchObject({ kind: 'first', messageId: 'a', label: 'query' })
   })
 
   it('skips the early line but touches a later qualifying line of the same ask', () => {
-    const r = plan({ messages: [msg('t1', 0, 'team'), msg('r', 1), msg('q', 20)], labels: { r: 'data', q: 'question' }, nowMinute: 26 })
+    const r = plan({ messages: [msg('t1', 0, 'team'), msg('r', 1), msg('q', 35)], labels: { r: 'data', q: 'question' }, nowMinute: 41 })
     expect(r.planned).toHaveLength(1)
     expect(r.planned[0]).toMatchObject({ messageId: 'q', label: 'question' })
   })
@@ -178,9 +189,9 @@ describe('planTouches: first touch', () => {
   it('gives a new first touch to a new question after a team reply (new ask)', () => {
     const ledger = ledgerWith('a', { messageId: 'a' })
     const r = plan({
-      messages: [msg('a', 0), msg('x', 5, 'touch'), msg('t1', 20, 'team'), msg('b', 40)],
+      messages: [msg('a', 0), msg('x', 5, 'touch'), msg('t1', 20, 'team'), msg('b', 55)],
       labels: { a: 'query', b: 'compliance' },
-      nowMinute: 46,
+      nowMinute: 61,
       ledger,
     })
     expect(r.planned).toEqual([
@@ -194,6 +205,17 @@ describe('planTouches: first touch', () => {
       const r = plan({ messages: [msg('a', 0, 'client', NIGHT_BASE)], labels: { a: label }, nowMinute: 5, base: NIGHT_BASE })
       expect(r.planned[0]?.text).toBe(FIRST_TOUCH_AFTER_HOURS)
     }
+  })
+
+  it('says "once we are in office" before 09:30 on a weekday, and "next working day" before 09:30 on a Saturday', () => {
+    // Wednesday 9 Dec 2026, 08:05 IST (Down The Rabbit Hole got "next working day" here).
+    const WED_EARLY = Date.parse('2026-12-09T02:35:00.000Z')
+    const wed = plan({ messages: [msg('a', 0, 'client', WED_EARLY)], labels: { a: 'query' }, nowMinute: 5, base: WED_EARLY })
+    expect(wed.planned[0]?.text).toBe(FIRST_TOUCH_BEFORE_OFFICE)
+    // Saturday 12 Dec 2026, 08:05 IST.
+    const SAT_EARLY = Date.parse('2026-12-12T02:35:00.000Z')
+    const sat = plan({ messages: [msg('a', 0, 'client', SAT_EARLY)], labels: { a: 'query' }, nowMinute: 5, base: SAT_EARLY })
+    expect(sat.planned[0]?.text).toBe(FIRST_TOUCH_AFTER_HOURS)
   })
 
   it('never touches ok, otp or other', () => {
@@ -237,7 +259,7 @@ describe('planTouches: first touch', () => {
 
   it('handles unordered input', () => {
     const r = plan({
-      messages: [msg('c', 2), msg('t1', -20, 'team'), msg('b', 1), msg('a', 0), msg('z', -25)],
+      messages: [msg('c', 2), msg('t1', -40, 'team'), msg('b', 1), msg('a', 0), msg('z', -45)],
       labels: { a: 'question', b: 'query', c: 'query', z: 'query' },
       nowMinute: 7,
     })

@@ -16,7 +16,7 @@
 import { readFileSync } from 'node:fs'
 import { maskCredentials } from '@/lib/ai/redact'
 import { ruleLabel } from '@/lib/touches/classify-rules'
-import { BATCH_SIZE, classifyMessages, MAX_BATCHES, type ClassifyItem } from '@/lib/touches/classify'
+import { BATCH_SIZE, classifyMessages, CONTEXT_MESSAGES, MAX_BATCHES, type ClassifyItem } from '@/lib/touches/classify'
 import { QUALIFYING_LABELS, TOUCH_LABELS, type TouchLabel } from '@/lib/touches/types'
 
 type Case = { text: string; messageType: string | null; expectTouch: boolean; expectLabel?: TouchLabel; before?: string[] }
@@ -50,7 +50,7 @@ function readCases(path: string): Case[] {
       messageType: typeof r.messageType === 'string' ? r.messageType : null,
       expectTouch: r.expectTouch,
       expectLabel: r.expectLabel as TouchLabel | undefined,
-      before: Array.isArray(r.before) ? r.before.filter((b): b is string => typeof b === 'string').slice(-2) : [],
+      before: Array.isArray(r.before) ? r.before.filter((b): b is string => typeof b === 'string').slice(-CONTEXT_MESSAGES) : [],
     }
   })
 }

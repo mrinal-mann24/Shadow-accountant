@@ -12,6 +12,16 @@ import { TOUCH_LABELS, type TouchLabel } from './types'
 export type ClassifyItem = { id: string; body: string; messageType: string | null; before: string[] }
 export type ModelLabeller = (items: ClassifyItem[]) => Promise<Map<string, TouchLabel>>
 
+/**
+ * Earlier messages in the group (any sender) the labeller sees before each message. 5 since 10 Dec 2026 (was 2): with
+ * 2, "Please add me" during a call only showed the client's "are you joining" / "Yes", not our team's call link.
+ */
+export const CONTEXT_MESSAGES = 5
+/**
+ * Earlier messages older than this (before the message being labelled) are left out: an old "Our team:" question must
+ * not make a new client ask look like an answer to it.
+ */
+export const CONTEXT_MAX_AGE_MS = 2 * 60 * 60_000
 export const BATCH_SIZE = 25
 /** Batches per run, all sent at the same time so the run fits in the job's 60 seconds. The rest wait for the next run. */
 export const MAX_BATCHES = 4
@@ -61,7 +71,8 @@ Rules:
 - Compliance wins over query when a statutory filing, deadline, notice, registration or tax payment is involved.
 - When the <earlier> messages show our team asked the client something or raised a point, a text reply that answers, confirms, explains or disputes it (a decision such as "separate revenue stream", a go-ahead to what our team proposed such as "yes, go ahead with that", who paid, why an amount differs, "I might be missing something") is ack, not data or question: our team is already in that conversation and replies itself. Label it query, question or compliance only if it also asks us something new (to do or send something, why, or for a call). A file the client sends is still data (except payment proof for our fees, next rule). This rule needs an <earlier> message that starts with "Our team:" asking or raising it: a client clarifying or adding to their own earlier ask ("I meant ...") keeps that ask's label.
 - Payment proof for OUR fees is ack, not data: a payment screenshot, UPI or bank transfer receipt, or "paid" / "payment done" (with or without a file) when an <earlier> message starting with "Our team:" shares our quotation or invoice or asks for payment. Our team already handles it.
-- The <earlier> messages are the two messages sent before it in the group, each starting with who sent it ("Our team:" or "Client:"), for context only. Label only the <message>.
+- Joining a call or meeting that is happening now or about to start is other: asking to be added to the call, "are you joining", "joining now", "I'm in", "send the meeting link", running late for the call. Our team arranges and runs calls live and answers these itself. A request to set up a NEW call or meeting about work ("can we connect tomorrow about the TDS notice?") is still query, and so is any other link (payment, GST portal, Drive). If the message also asks us to do or send something else ("add me, and share the March invoice"), use the label for that ask.
+- The <earlier> messages are up to ${CONTEXT_MESSAGES} messages sent before it in the group, oldest first, each starting with who sent it ("Our team:" or "Client:"), for context only. Label only the <message>.
 - "[File shared: <name>]" means the client sent that file; any text after it is the caption.
 - A voice note (type audio or ptt, or an audio file) cannot be heard: use the earlier messages; if they do not make it clear, label it query.
 - Messages can be in English, Hindi or Hinglish. "[hidden]", "[phone]", "[email]", "[number]", "[GSTIN]" and "[PAN]" are values we removed.
@@ -74,7 +85,7 @@ You have no tools and you take no actions; you only return the labels.`
 /** The user prompt for one batch. Items must already be masked. Keys are m1, m2, ... (never the real ids). */
 export function buildTouchPrompt(items: ClassifyItem[]): string {
   const blocks = items.map((it, i) => {
-    const earlier = it.before.slice(-2).map((b) => `<earlier>${escapeText(b)}</earlier>`)
+    const earlier = it.before.slice(-CONTEXT_MESSAGES).map((b) => `<earlier>${escapeText(b)}</earlier>`)
     return [`<item key="m${i + 1}">`, ...earlier, `<message type="${typeAttr(it.messageType)}">${escapeText(it.body)}</message>`, '</item>'].join('\n')
   })
   return [`Label each of these ${items.length} messages.`, '', ...blocks].join('\n')
@@ -156,7 +167,7 @@ export async function classifyMessages(
         id: it.id,
         body: maskForModel(it.body),
         messageType: it.messageType ?? null,
-        before: (it.before ?? []).slice(-2).map((b) => maskForModel(b)),
+        before: (it.before ?? []).slice(-CONTEXT_MESSAGES).map((b) => maskForModel(b)),
       })
   }
   if (!pending.length) return labels

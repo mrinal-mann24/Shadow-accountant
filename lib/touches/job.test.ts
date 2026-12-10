@@ -443,12 +443,32 @@ describe('messagesToLabel and classifyItems', () => {
     expect(messagesToLabel(messages, done, NOW, ENABLED_AT)).toEqual([])
   })
 
-  it('gives each item the two messages before it as context', () => {
-    const sorted = [msg('a', 'c1', ago(30), 'A'), msg('b', 'c1', ago(20), 'B', 'team'), msg('c', 'c1', ago(10), 'C'), msg('d', 'c1', ago(9), 'D')]
-    expect(classifyItems(sorted, [sorted[0], sorted[3]])).toEqual([
+  it('gives each item up to the five messages before it as context', () => {
+    const sorted = [
+      msg('a', 'c1', ago(60), 'A'),
+      msg('b', 'c1', ago(50), 'B', 'team'),
+      msg('c', 'c1', ago(40), 'C'),
+      msg('d', 'c1', ago(30), 'D'),
+      msg('e', 'c1', ago(20), 'E', 'team'),
+      msg('f', 'c1', ago(10), 'F'),
+      msg('g', 'c1', ago(9), 'G'),
+    ]
+    expect(classifyItems(sorted, [sorted[0], sorted[2], sorted[6]])).toEqual([
       { id: 'a', body: 'A', messageType: 'chat', before: [] },
-      { id: 'd', body: 'D', messageType: 'chat', before: ['Our team: B', 'Client: C'] },
+      { id: 'c', body: 'C', messageType: 'chat', before: ['Client: A', 'Our team: B'] },
+      { id: 'g', body: 'G', messageType: 'chat', before: ['Our team: B', 'Client: C', 'Client: D', 'Our team: E', 'Client: F'] },
     ])
+  })
+
+  it('leaves our automatic touches and messages over 2 hours older out of the context', () => {
+    const sorted = [
+      msg('old', 'c1', ago(200), 'Please confirm the bank balance', 'team'),
+      msg('a', 'c1', ago(60), 'Shall we connect @ 11:15', 'team'),
+      msg('t', 'c1', ago(50), 'Will check and revert back shortly.', 'touch'),
+      msg('b', 'c1', ago(40), 'Yes'),
+      msg('c', 'c1', ago(10), 'Please add me'),
+    ]
+    expect(classifyItems(sorted, [sorted[4]])[0].before).toEqual(['Our team: Shall we connect @ 11:15', 'Client: Yes'])
   })
 })
 
