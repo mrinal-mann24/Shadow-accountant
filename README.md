@@ -179,12 +179,17 @@ Kill switch, any one of: `TOUCHES_MODE=off`; remove `touches` from `JOBS_WRITE_O
 ### Nudges (reminders for documents we asked for)
 
 Plan: `specs/pilot-changes-2026-12-03.md` part 4. For the groups in `touches_enabled`, each open document ask in
-`follow_ups` (found by the follow-ups job) gets a reminder in the group when the client has not responded 1 office hour
-(Monday to Friday, 9:30 to 18:30 IST) after our ask, our last reminder or the team's own chase of the item. Any client
+`follow_ups` (found by the follow-ups job) becomes due for a reminder when the client has not responded 24 hours after our ask, our last reminder or the team's own chase of the item. Any client
 message in the group after that stops it. At most 2 reminders per item, one message per group per day naming up to 3
-items, never for logins, passwords, OTPs, payments or identity documents. After the second reminder waits 1 office
-hour with no response, the client's interns and senior get one Teams alert. The text is fixed
+items, never for logins, passwords, OTPs, payments or identity documents. After the second reminder waits 24
+hours with no response, the client's interns and senior get one Teams alert. The text is fixed
 (`lib/touches/nudge-text.ts`); the model only words the item, and falls back to the item's own wording.
+
+**Nothing is sent without approval** (`specs/followup-approval.md`). A due reminder is first shown to the client's senior
+and interns; a later run sends the approved text, in office hours the same day, after checking again. With no approval
+nothing goes out. Optional `"nudgesClientIds": ["<client id>"]` in `touches_enabled` limits reminders to those clients.
+While a document is in these approval cards, the follow-ups job sends no "Chase document" card for it; it does again 2
+business days after the last one.
 
 Same safety as touches: claimed in settings `nudges_sent` before sending (compare-and-swap), never sent twice, nothing
 sent if the ledger cannot be read whole. Switching on: add `"nudgesFrom": "<ISO time>"` to settings `touches_enabled`

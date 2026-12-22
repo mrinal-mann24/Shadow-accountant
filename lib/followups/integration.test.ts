@@ -364,7 +364,8 @@ function botDeps(w: ReturnType<typeof world>): { deps: BotDeps; runDeferred: () 
         throw new Error('not used')
       },
     },
-    followUps: { action: followUpAction, remind: setFollowUpReminder }, // the real lib/data functions over the fake database
+    followUps: { action: followUpAction, remind: setFollowUpReminder },
+    approvals: { approve: async () => { throw new Error('unused') }, received: async () => { throw new Error('unused') } }, // the real lib/data functions over the fake database
     siteUrl: SITE,
     tenantId: TENANT,
     now: () => w.clock.now,

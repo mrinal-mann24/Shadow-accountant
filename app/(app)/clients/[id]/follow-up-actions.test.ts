@@ -7,6 +7,7 @@ const mocks = vi.hoisted(() => ({
   followUpAction: vi.fn(),
   setFollowUpReminder: vi.fn(),
   revalidatePath: vi.fn(),
+  show: vi.fn(),
 }))
 
 vi.mock('next/cache', () => ({ revalidatePath: mocks.revalidatePath }))
@@ -19,7 +20,9 @@ vi.mock('@/lib/auth/session', async () => {
     ViewAsReadOnlyError: roles.ViewAsReadOnlyError,
   }
 })
-vi.mock('@/lib/data', () => ({ followUpAction: mocks.followUpAction, setFollowUpReminder: mocks.setFollowUpReminder }))
+vi.mock('next/server', () => ({ after: (t: () => unknown) => void t() }))
+vi.mock('@/lib/teams/approval-cards', () => ({ showOnTeamsCards: mocks.show }))
+vi.mock('@/lib/data', () => ({ followUpActionInReminder: mocks.followUpAction, moveReminderDate: mocks.setFollowUpReminder }))
 
 import { followUpFormAction, followUpRemindAction } from './follow-up-actions'
 
@@ -41,9 +44,10 @@ beforeEach(() => {
 
 describe('followUpFormAction', () => {
   it('runs the action and revalidates', async () => {
-    mocks.followUpAction.mockResolvedValue({})
+    mocks.followUpAction.mockResolvedValue(['changed'])
     await expect(followUpFormAction(prev, form(ID, 'extend'))).resolves.toEqual({ ok: true, error: null })
     expect(mocks.followUpAction).toHaveBeenCalledWith(asha, ID, 'extend')
+    expect(mocks.show).toHaveBeenCalledWith(['changed'])
     expect(mocks.revalidatePath).toHaveBeenCalledWith('/home')
   })
 
@@ -108,9 +112,10 @@ describe('followUpRemindAction', () => {
   })
 
   it('sets the reminder and revalidates', async () => {
-    mocks.setFollowUpReminder.mockResolvedValue({})
+    mocks.setFollowUpReminder.mockResolvedValue([])
     expect(await followUpRemindAction(prev, remind(ID, '2026-12-10', '11:00'))).toEqual({ ok: true, error: null })
     expect(mocks.setFollowUpReminder).toHaveBeenCalledWith(asha, ID, '2026-12-10', '11:00')
+    expect(mocks.show).not.toHaveBeenCalled()
     expect(mocks.revalidatePath).toHaveBeenCalledWith('/home')
   })
 
