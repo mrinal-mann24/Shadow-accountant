@@ -6,7 +6,7 @@ import { DEFAULT_SLA_MINUTES } from '@/lib/scoring'
 import { effectiveDirection, getTeamNumbers } from '@/lib/team'
 import { isAutoTouchText } from '@/lib/touches/templates'
 import type { Insert, Update } from '@/lib/db/types'
-import { breakTeamReplyTie, combineVotes, validateVote } from './decide'
+import { breakClientReopenTie, breakTeamReplyTie, combineVotes, validateVote } from './decide'
 import { buildCouncilPrompt } from './prompt'
 import { keepsTurnAfter, teamAskedClient } from './reply-intent'
 import {
@@ -278,8 +278,13 @@ export async function runCouncilJob(
       const b = validateVote(rb.vote, ctx)
       const combined = combineVotes(a, b)
       // A team reply the models split across two tickets goes to the one waiting on us (specs/ticket-reply-state.md).
+      // A client message voted new by one and reopen by the other reopens the ticket, so the request is not lost.
       // The rule is in the job's outcomes; the verdict row keeps both votes and the final ticket.
-      const final = isTeamReply(m, team) ? breakTeamReplyTie(combined, a, b, convs.open) : combined
+      const final = isTeamReply(m, team)
+        ? breakTeamReplyTie(combined, a, b, convs.open)
+        : ctx.message.direction === 'incoming'
+          ? breakClientReopenTie(combined, a, b)
+          : combined
       if (final !== combined) console.info(`council: ${m.message_id}: ${final.rule} (${final.targetConversationId})`)
       const outcome: MessageOutcome = {
         message_id: m.message_id,
@@ -452,7 +457,8 @@ async function applyDecision(p: {
       conversationId = target!.id
       await store.updateConversation(conversationId, {
         ...touch(target!, m, direction, at, prevTeamBody),
-        ...(src.summary ? { summary: maskTaxIds(maskCredentials(src.summary)) } : {}),
+        // A close voter picked by breakTeamReplyTie describes finished work; the ticket stays open, so keep its summary.
+        ...(src.summary && src.decision !== 'close' ? { summary: maskTaxIds(maskCredentials(src.summary)) } : {}),
       })
       break
     case 'close':
