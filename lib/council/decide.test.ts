@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { TEAM_REPLY_TIE_BREAK_RULE, breakTeamReplyTie, combineVotes, validateVote } from './decide'
+import { CLIENT_REOPEN_TIE_BREAK_RULE, TEAM_REPLY_TIE_BREAK_RULE, breakClientReopenTie, breakTeamReplyTie, combineVotes, validateVote } from './decide'
 import type { Vote } from './types'
 
 function v(decision: Vote['decision'], target: string | null = null, extra: Partial<Vote> = {}): Vote {
@@ -115,17 +115,57 @@ describe('breakTeamReplyTie (team replies only)', () => {
     expect(tie([])).toMatchObject({ decision: 'no_action' })
   })
 
+  // AJ Metalware, 15 Dec 2026: our invoice was voted continue on one ticket and close on another, so it was linked to
+  // neither and the client's request stayed open as unanswered.
+  it('close vs continue, or close vs close, on different tickets links the reply but never closes', () => {
+    const open = [t('x', 'outgoing'), t('y', 'incoming')]
+    for (const [a, b] of [
+      [v('continue', 'x'), v('close', 'y')],
+      [v('close', 'x'), v('continue', 'y')],
+      [v('close', 'x'), v('close', 'y')],
+    ] as const) {
+      expect(tie(open, a, b)).toEqual({
+        decision: 'continue', targetConversationId: 'y', agreed: false, source: 'B', rule: TEAM_REPLY_TIE_BREAK_RULE,
+      })
+    }
+  })
+
   it('leaves every other outcome unchanged', () => {
     const open = [t('x', 'incoming'), t('y', 'incoming')]
     for (const [a, b] of [
       [v('continue', 'x'), v('continue', 'x')], // agreed
-      [v('close', 'x'), v('close', 'y')], // close needs agreement
-      [v('continue', 'x'), v('close', 'y')],
+      [v('continue', 'x'), v('close', 'x')], // same ticket: combineVotes already continues it
       [v('continue', 'x'), v('no_action')],
       [v('new'), v('no_action')],
     ] as const) {
       const final = combineVotes(a, b)
       expect(breakTeamReplyTie(final, a, b, open)).toBe(final)
+    }
+  })
+})
+
+describe('breakClientReopenTie (client messages only)', () => {
+  const tie = (a: Vote, b: Vote) => breakClientReopenTie(combineVotes(a, b), a, b)
+
+  // Horizon Khatkati, 25 Nov 2026: "Pls release today" was voted new by one model and reopen by the other, and was lost.
+  it('new vs reopen reopens the ticket the reopen voter named, either way round', () => {
+    expect(tie(v('new'), v('reopen', 'closed-1'))).toEqual({
+      decision: 'reopen', targetConversationId: 'closed-1', agreed: false, source: 'B', rule: CLIENT_REOPEN_TIE_BREAK_RULE,
+    })
+    expect(tie(v('reopen', 'closed-1'), v('new'))).toMatchObject({ decision: 'reopen', targetConversationId: 'closed-1', source: 'A' })
+  })
+
+  it('leaves every other outcome unchanged', () => {
+    for (const [a, b] of [
+      [v('reopen', 'x'), v('reopen', 'x')],
+      [v('reopen', 'x'), v('reopen', 'y')],
+      [v('reopen', 'x'), v('no_action')],
+      [v('reopen', 'x'), v('continue', 'y')],
+      [v('new'), v('no_action')],
+      [v('new'), v('new')],
+    ] as const) {
+      const final = combineVotes(a, b)
+      expect(breakClientReopenTie(final, a, b)).toBe(final)
     }
   })
 })

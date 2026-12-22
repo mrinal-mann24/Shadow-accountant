@@ -70,13 +70,25 @@ A new ticket opened by such a message still starts as incoming: there is no earl
 judged it new work. Outgoing messages are unchanged.
 
 **Team reply tie-break** (`breakTeamReplyTie` in `lib/council/decide.ts`): only for a team reply (effective direction
-outgoing, not an automatic touch). When both models vote continue on different open tickets, the reply goes to the
+outgoing, not an automatic touch). When both models tie the reply to an open ticket (continue or close, since
+22 Dec 2026) but name different ones, the reply goes to the
 candidate waiting on us (`last_message_direction = 'incoming'`): the only one, or the most recently active when both
-are (model A on an exact tie). When neither is waiting on us it stays no_action. Client messages still need both models
-to agree. The verdict row keeps both votes and the final ticket (`agreed` stays false); the rule is in the job's
+are (model A on an exact tie). When neither is waiting on us it stays no_action. The result is always continue: closing
+needs both models to vote close on the same ticket. Client messages still need both models to agree on the ticket. The verdict row keeps both votes and the final ticket (`agreed` stays false); the rule is in the job's
 `outcomes[].final.rule` and a `console.info` line. It is not written to the row: no existing column fits
-(`claude_reasoning` and `gpt_reasoning` are each model's own reasoning), and the row already identifies it: both
-decisions `continue` with different targets and a final `continue` can only come from this rule.
+(`claude_reasoning` and `gpt_reasoning` are each model's own reasoning), and the row already identifies it: two
+continue or close votes with different targets and a final `continue` can only come from this rule.
+
+**Client new vs reopen** (`breakClientReopenTie`, 22 Dec 2026): only for a client message. When one model votes new and
+the other reopen, both agree the client needs something, so the named closed ticket is reopened instead of the message
+being dropped (10 messages were lost this way from 24 Nov to 22 Dec). If it was really a new topic, it sits on the
+reopened ticket under the old title: there is no screen to split a ticket. The prompt tells both models that a full new
+set of document details is new even when a recently closed ticket matches.
+
+**Closing on our delivery** (`COUNCIL_SYSTEM_PROMPT`, 22 Dec 2026): when our team has sent or confirmed everything the
+ticket asks for, the vote is close, without waiting for the client to confirm. Pending items, promises, drafts for
+approval and inputs the client sends for work we owe keep it open. Checked with `scripts/council-cases.ts`
+("delivered:" and "not finished:" cases).
 
 **Health score** (`messageEvents` in `lib/scoring/index.ts`): an incoming run made only of acks and promises owes no
 reply: it is not counted as unanswered, and our later message is not a lag (a client "Done", then our "thanks" a day
@@ -100,6 +112,8 @@ must use `isSlaBreachedNow`.
 | Ticket of each recent message | `lib/council/store.ts` (`conversation_id` in `MESSAGE_COLUMNS`, same queries) |
 | Waiting on us per accountant | `lib/data/admin.ts` (`buildTeamOverview`) |
 | Team reply tie-break | `lib/council/decide.ts` (`breakTeamReplyTie`), called in `lib/council/job.ts` |
+| Client new vs reopen | `lib/council/decide.ts` (`breakClientReopenTie`), called in `lib/council/job.ts` |
+| Closing on our delivery | `lib/council/prompt.ts` |
 | Candidate direction for the tie-break | `lib/council/store.ts` (`last_message_direction` in the existing ticket read) |
 | Unanswered runs and lags | `lib/scoring/index.ts` (`messageEvents`) |
 

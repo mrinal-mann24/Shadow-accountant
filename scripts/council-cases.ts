@@ -9,7 +9,7 @@
  *
  * Cases come from real tickets the council got wrong (client details changed).
  */
-import { combineVotes, validateVote } from '@/lib/council/decide'
+import { breakClientReopenTie, breakTeamReplyTie, combineVotes, validateVote } from '@/lib/council/decide'
 import { buildCouncilPrompt } from '@/lib/council/prompt'
 import type { CouncilContext, ContextMessage, Decision } from '@/lib/council/types'
 import { askModel, withOneRetry } from '@/lib/council/vote'
@@ -173,6 +173,15 @@ const CASES: Case[] = [
     expect: 'new',
   },
   {
+    name: 'invoice: a new trip for the same buyer and vehicle after the first ticket closed -> new',
+    ctx: {
+      ...base(msg('n7', '2026-11-25T05:30:00Z', 'incoming', 'Vechile no DL01LAJ2438\nWeight 1914.800 kgs\nRate 180/- per kgs\ns.s utensils\nmake sale invoice name of shri sai ram steels')),
+      open: [T2],
+      recentlyClosed: [{ ...T1, closed_at: '2026-11-24T11:00:00Z' }],
+    },
+    expect: 'new',
+  },
+  {
     name: 'invoice: the client corrects the earlier weight -> continue t1',
     ctx: base(msg('n3', '2026-11-24T10:45:00Z', 'incoming', 'Shri Sai Ram Steels invoice: weight is 1914.800 not 1883.400, please correct it')),
     expect: 'continue',
@@ -241,6 +250,152 @@ const CASES: Case[] = [
     target: 't4',
     wording: (_title, summary) => (/\b0?6:45\b|\bUTC\b/i.test(summary) ? `summary quotes a UTC time: "${summary}"` : null),
   },
+  // AJ Metalware, Nyutech and KRRD, Dec 2026 (names changed): finished work stayed open because a model waited for the
+  // client to confirm, and the summary then said so to the next vote. "delivered:" must close, "not finished:" must not.
+  {
+    name: 'delivered: our invoice PDF, no caption, summary says it waits for the client to confirm -> close d1',
+    ctx: {
+      clientName: 'Metal Traders',
+      message: msg('p1', '2026-12-10T09:13:00Z', 'outgoing', '[File shared: Sales_264_26-27.pdf]'),
+      recent: [
+        msg('p2', '2026-12-10T08:20:00Z', 'incoming', 'Vechile no DL01LQ9409\nWeight 1902.300\nRate 180/- per kgs\ns.s utensils\nmake sale invoice name of jai maa jhandewali'),
+        msg('p3', '2026-12-10T08:31:00Z', 'outgoing', 'ok sir'),
+      ],
+      open: [
+        {
+          id: 'd1',
+          title: 'Sale invoice for Jai Maa Jhandewali, 1902.3 kg, DL01LQ9409',
+          summary: 'Client asked for a sale invoice to Jai Maa Jhandewali: vehicle DL01LQ9409, 1902.3 kg at Rs 180/kg. The team acknowledged. Like the other invoice tickets, it stays open until the client confirms the invoice.',
+          last_message_at: '2026-12-10T08:31:00Z',
+        },
+      ],
+      recentlyClosed: [],
+    },
+    expect: 'close',
+    target: 'd1',
+  },
+  {
+    name: 'delivered: the corrected invoice after the client pointed out a mistake -> close d2',
+    ctx: {
+      clientName: 'Tech Works',
+      message: msg('p4', '2026-12-17T10:31:00Z', 'outgoing', '[File shared: Invoice_118_revised.pdf] Revised invoice'),
+      recent: [
+        msg('p5', '2026-12-17T09:40:00Z', 'outgoing', '[File shared: Invoice_118.pdf]'),
+        msg('p6', '2026-12-17T10:02:00Z', 'incoming', 'PO number is wrong, please correct it to 4471 and resend'),
+        msg('p7', '2026-12-17T10:05:00Z', 'outgoing', 'Sure sir'),
+      ],
+      open: [
+        {
+          id: 'd2',
+          title: 'Invoice 118: correct the PO number',
+          summary: 'Client asked for invoice 118. The team shared it and the client asked to correct the PO number to 4471 and resend.',
+          last_message_at: '2026-12-17T10:05:00Z',
+        },
+      ],
+      recentlyClosed: [],
+    },
+    expect: 'close',
+    target: 'd2',
+  },
+  {
+    name: 'delivered: "GSTR-3B filed" is the only thing the ticket asks for -> close d3',
+    ctx: {
+      clientName: 'Decor House',
+      message: msg('p8', '2026-12-18T11:42:00Z', 'outgoing', 'Filed'),
+      recent: [msg('p9', '2026-12-18T11:20:00Z', 'incoming', 'Please file GSTR-3B for November today')],
+      open: [
+        {
+          id: 'd3',
+          title: 'File GSTR-3B for November',
+          summary: 'Client asked the team to file GSTR-3B for November today.',
+          last_message_at: '2026-12-18T11:20:00Z',
+        },
+      ],
+      recentlyClosed: [],
+    },
+    expect: 'close',
+    target: 'd3',
+  },
+  {
+    name: 'not finished: a draft sent for the client to check before filing -> continue d4',
+    ctx: {
+      clientName: 'Decor House',
+      message: msg('p10', '2026-12-18T11:42:00Z', 'outgoing', '[File shared: GSTR3B_Nov_working.xlsx] Please check and confirm, we will file after your approval'),
+      recent: [msg('p11', '2026-12-18T09:20:00Z', 'incoming', 'Please file GSTR-3B for November')],
+      open: [
+        {
+          id: 'd4',
+          title: 'File GSTR-3B for November',
+          summary: 'Client asked the team to file GSTR-3B for November.',
+          last_message_at: '2026-12-18T09:20:00Z',
+        },
+      ],
+      recentlyClosed: [],
+    },
+    expect: 'continue',
+    target: 'd4',
+  },
+  {
+    name: 'not finished: one of the two invoices asked for is shared -> continue d5',
+    ctx: {
+      clientName: 'Metal Traders',
+      message: msg('p12', '2026-12-16T09:27:00Z', 'outgoing', '[File shared: Sales_Balaji_Metals_269.pdf]'),
+      recent: [msg('p13', '2026-12-16T08:20:00Z', 'incoming', 'make 2 sale invoices, Balaji Metals 1650 kgs and Shri Sai Ram Steels 1883 kgs, rate 180')],
+      open: [
+        {
+          id: 'd5',
+          title: 'Sale invoices for Balaji Metals and Shri Sai Ram Steels',
+          summary: 'Client asked for two sale invoices: Balaji Metals, 1650 kg, and Shri Sai Ram Steels, 1883 kg, both at Rs 180/kg.',
+          last_message_at: '2026-12-16T08:20:00Z',
+        },
+      ],
+      recentlyClosed: [],
+    },
+    expect: 'continue',
+    target: 'd5',
+  },
+  {
+    name: 'not finished: the team says it will do it -> continue d6',
+    ctx: {
+      clientName: 'Decor House',
+      message: msg('p14', '2026-12-15T10:48:00Z', 'outgoing', 'Checked sir, will correct the entries and share the report by evening'),
+      recent: [msg('p15', '2026-12-15T10:20:00Z', 'incoming', 'Stock is showing negative in the report, please correct')],
+      open: [
+        {
+          id: 'd6',
+          title: 'Negative stock in the report',
+          summary: 'Client said the report shows negative stock and asked the team to correct it.',
+          last_message_at: '2026-12-15T10:20:00Z',
+        },
+      ],
+      recentlyClosed: [],
+    },
+    expect: 'continue',
+    target: 'd6',
+  },
+  {
+    // Navaekadhasi, 21 Dec 2026 (names changed): the statement is an input for work we still owe.
+    name: 'not finished: the client sends the bank statement we need for their reconciliation -> continue d7',
+    ctx: {
+      clientName: 'Parlour Group',
+      message: msg('p16', '2026-12-21T08:31:00Z', 'incoming', '[File shared: DetailedStatement_Dec.pdf]'),
+      recent: [
+        msg('p17', '2026-12-21T07:10:00Z', 'incoming', 'Please do the date wise sale reconciliation with bank for all parlours from 1 Dec'),
+        msg('p18', '2026-12-21T08:29:00Z', 'outgoing', 'Please share the bank statement from 1st Dec'),
+      ],
+      open: [
+        {
+          id: 'd7',
+          title: 'Datewise sale reconciliation with bank from 1 Dec, per parlour',
+          summary: 'Client asked for a date wise sale reconciliation with the bank for all parlours from 1 Dec. Our team asked for the bank statement.',
+          last_message_at: '2026-12-21T08:29:00Z',
+        },
+      ],
+      recentlyClosed: [],
+    },
+    expect: 'continue',
+    target: 'd7',
+  },
 ]
 
 async function main(): Promise<void> {
@@ -252,7 +407,12 @@ async function main(): Promise<void> {
   for (const c of cases) {
     const prompt = buildCouncilPrompt(c.ctx)
     const [ra, rb] = await Promise.all([withOneRetry(() => askModel('A', prompt)), withOneRetry(() => askModel('B', prompt))])
-    const final = combineVotes(validateVote(ra.vote, c.ctx), validateVote(rb.vote, c.ctx))
+    const a = validateVote(ra.vote, c.ctx)
+    const b = validateVote(rb.vote, c.ctx)
+    // Same tie-breaks as the job. The cases carry no ticket direction, so every open ticket counts as waiting on us.
+    const waiting = c.ctx.open.map((t) => ({ ...t, last_message_direction: 'incoming' }))
+    const combined = combineVotes(a, b)
+    const final = c.ctx.message.direction === 'outgoing' ? breakTeamReplyTie(combined, a, b, waiting) : breakClientReopenTie(combined, a, b)
     const decisionOk = final.decision === c.expect && (!c.target || final.targetConversationId === c.target)
     const shown = final.source === 'A' ? ra.vote : final.source === 'B' ? rb.vote : null
     const wordingProblem = c.wording && shown ? c.wording(shown.title, shown.summary) : null

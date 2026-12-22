@@ -40,7 +40,8 @@ export function validateVote(vote: Vote, ctx: Pick<CouncilContext, 'open' | 'rec
  *    Better to add to an open ticket than to open a duplicate.
  * 3. One says close, the other continue, on the same ticket: continue on it (not agreed). Both agree the message
  *    belongs to that ticket, so it is added (a team reply then counts as the reply); closing still needs both.
- * 4. close and reopen happen only when both agree on the same target (rule 1).
+ * 4. close and reopen happen only when both agree on the same target (rule 1). The job then applies two tie-breaks to
+ *    a disagreement: breakTeamReplyTie (team replies) and breakClientReopenTie (client messages).
  * 5. Anything else: no_action, not agreed.
  */
 export function combineVotes(a: Vote, b: Vote): FinalDecision {
@@ -78,12 +79,12 @@ export function combineVotes(a: Vote, b: Vote): FinalDecision {
 /** An open ticket as the tie-break sees it: whose turn it is and when it last moved. */
 export type TieBreakTicket = { id: string; last_message_at: string; last_message_direction: string | null }
 
-export const TEAM_REPLY_TIE_BREAK_RULE = 'continue vs continue on different tickets, team reply: the ticket waiting on us'
+export const TEAM_REPLY_TIE_BREAK_RULE = 'different tickets, team reply: the ticket waiting on us'
 
 /**
- * Team replies only (outgoing and not an automatic touch; the caller checks). Both models say the reply continues a
- * ticket but name different ones, so combineVotes gives no_action and the client's ticket stays "waiting on us"
- * although we answered. Link the reply to the candidate that is waiting on us (last_message_direction 'incoming'):
+ * Team replies only (outgoing and not an automatic touch; the caller checks). Both models say the reply continues or
+ * closes a ticket but name different ones, so combineVotes gives no_action and the client's ticket stays "waiting on
+ * us" although we answered. The result is always continue: closing still needs both models on the same ticket. Link the reply to the candidate that is waiting on us (last_message_direction 'incoming'):
  * the only one if one qualifies, the most recently active if both do (A on an exact tie), and keep no_action if
  * neither does. Any other outcome is returned unchanged. Client messages never use this: they need both to agree.
  * Spec: specs/ticket-reply-state.md.
@@ -91,9 +92,8 @@ export const TEAM_REPLY_TIE_BREAK_RULE = 'continue vs continue on different tick
 export function breakTeamReplyTie(final: FinalDecision, a: Vote, b: Vote, open: readonly TieBreakTicket[]): FinalDecision {
   const ta = a.target_conversation_id
   const tb = b.target_conversation_id
-  if (final.decision !== 'no_action' || a.decision !== 'continue' || b.decision !== 'continue' || !ta || !tb || ta === tb) {
-    return final
-  }
+  const onTicket = (v: Vote) => v.decision === 'continue' || v.decision === 'close'
+  if (final.decision !== 'no_action' || !onTicket(a) || !onTicket(b) || !ta || !tb || ta === tb) return final
   const waiting = (id: string) => open.find((c) => c.id === id && c.last_message_direction === 'incoming')
   const ca = waiting(ta)
   const cb = waiting(tb)
@@ -107,4 +107,18 @@ export function breakTeamReplyTie(final: FinalDecision, a: Vote, b: Vote, open: 
     source: pick,
     rule: TEAM_REPLY_TIE_BREAK_RULE,
   }
+}
+
+export const CLIENT_REOPEN_TIE_BREAK_RULE = 'new vs reopen, client message: reopen'
+
+/**
+ * Client messages only (the caller checks). One model says new work, the other says a recently closed ticket is not
+ * resolved: both agree the client needs something, so it must not be dropped. Reopen the ticket the reopen voter named
+ * rather than open a possible duplicate. Any other outcome is returned unchanged. Spec: specs/ticket-reply-state.md.
+ */
+export function breakClientReopenTie(final: FinalDecision, a: Vote, b: Vote): FinalDecision {
+  const pick = a.decision === 'reopen' && b.decision === 'new' ? 'A' : a.decision === 'new' && b.decision === 'reopen' ? 'B' : null
+  const target = pick === 'A' ? a.target_conversation_id : pick === 'B' ? b.target_conversation_id : null
+  if (final.decision !== 'no_action' || !pick || !target) return final
+  return { decision: 'reopen', targetConversationId: target, agreed: false, source: pick, rule: CLIENT_REOPEN_TIE_BREAK_RULE }
 }

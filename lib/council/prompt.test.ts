@@ -58,6 +58,7 @@ describe('buildCouncilPrompt', () => {
   it('system prompt makes a full new set of invoice details a new request unless the client says it corrects one', () => {
     expect(COUNCIL_SYSTEM_PROMPT).toMatch(/full new set of details for a document we must prepare/)
     expect(COUNCIL_SYSTEM_PROMPT).toMatch(/same vehicle can make several trips/)
+    expect(COUNCIL_SYSTEM_PROMPT).toMatch(/matches an open or a recently closed ticket/)
     expect(COUNCIL_SYSTEM_PROMPT).toMatch(/only when the client says the new details correct the earlier ones/)
   })
 
@@ -80,10 +81,20 @@ describe('buildCouncilPrompt', () => {
     expect(COUNCIL_SYSTEM_PROMPT).toMatch(/\[File shared: <name>\]/)
   })
 
+  // AJ Metalware, Dec 2026: 13 invoices were delivered but the tickets stayed open "until the client confirms", which no
+  // rule asked for. Behaviour is checked against the models by scripts/council-cases.ts.
+  it('system prompt closes on our delivery without client confirmation, and keeps unfinished work open', () => {
+    expect(COUNCIL_SYSTEM_PROMPT).toMatch(/Do not wait for the client to confirm/)
+    expect(COUNCIL_SYSTEM_PROMPT).toMatch(/ignore a summary that says the ticket stays open until the client confirms/)
+    expect(COUNCIL_SYSTEM_PROMPT).toMatch(/Our delivery does not finish the ticket when/)
+    expect(COUNCIL_SYSTEM_PROMPT).toMatch(/only for tickets where our request to the client is the whole ticket/)
+  })
+
   // AJ Metalware, 25 Nov 2026: the party name arrived 10 seconds after the details and the summary said the client
   // "provided the missing party name", which read as a change to yesterday's invoice on the same vehicle.
   it('system prompt asks for the party in the title and a whole-request summary, not "missing" details', () => {
     expect(COUNCIL_SYSTEM_PROMPT).toMatch(/put the party name in the title once it is known/)
+    expect(COUNCIL_SYSTEM_PROMPT).toMatch(/A party name sent right after details that had no party name completes that same request/)
     expect(COUNCIL_SYSTEM_PROMPT).toMatch(/Write the summary as the whole request in one go/)
     expect(COUNCIL_SYSTEM_PROMPT).toMatch(/Do not describe a detail sent seconds later as "missing"/)
   })

@@ -851,5 +851,43 @@ describe('whose turn after a message (specs/ticket-reply-state.md)', () => {
       expect(writes.verdicts[0]).toMatchObject({ final_decision: 'no_action', final_conv_id: null })
       expect(writes.updated).toEqual([])
     })
+
+    it('continue on one and close on the other: links it to the ticket waiting on us and leaves both open', async () => {
+      vi.spyOn(console, 'info').mockImplementation(() => {})
+      const { store, writes } = setup(TEAM_PHONE, 'outgoing')
+      await runCouncilJob({ write: true, limit: 25 }, deps(store, voter(vote('continue', 'answered'), vote('close', 'waiting', { summary: 'All delivered' }))))
+      expect(writes.verdicts[0]).toMatchObject({ final_decision: 'continue', final_conv_id: 'waiting' })
+      expect(writes.updated).toEqual([['waiting', expect.objectContaining({ last_message_direction: 'outgoing' })]])
+      expect(writes.updated[0][1]).not.toHaveProperty('status')
+      // The ticket stays open, so the close voter's "done" summary must not be written to it.
+      expect(writes.updated[0][1]).not.toHaveProperty('summary')
+      vi.restoreAllMocks()
+    })
+  })
+
+  describe('new vs reopen', () => {
+    const setup = (sender: string, direction: 'incoming' | 'outgoing') =>
+      fakeStore({
+        messages: [msg('m1', '2026-11-16T09:00:00Z', 'Pls release today', { sender_phone: sender, direction })],
+        conversations: [conv('conv-9', { status: 'closed', closed_at: '2026-11-12T10:00:00Z' })],
+      })
+    const split = () => voter(vote('new'), vote('reopen', 'conv-9'))
+
+    it('a client message reopens the closed ticket instead of being dropped', async () => {
+      vi.spyOn(console, 'info').mockImplementation(() => {})
+      const { store, writes } = setup('+91 99999 00000', 'incoming')
+      await runCouncilJob({ write: true, limit: 25 }, deps(store, split()))
+      expect(writes.verdicts[0]).toMatchObject({ final_decision: 'reopen', final_conv_id: 'conv-9' })
+      expect(writes.updated).toEqual([['conv-9', expect.objectContaining({ status: 'open', closed_at: null, last_message_direction: 'incoming' })]])
+      expect(writes.marked).toEqual([['m1', 'conv-9']])
+      vi.restoreAllMocks()
+    })
+
+    it('a team message split the same way stays no_action', async () => {
+      const { store, writes } = setup(TEAM_PHONE, 'outgoing')
+      await runCouncilJob({ write: true, limit: 25 }, deps(store, split()))
+      expect(writes.verdicts[0]).toMatchObject({ final_decision: 'no_action', final_conv_id: null })
+      expect(writes.updated).toEqual([])
+    })
   })
 })
