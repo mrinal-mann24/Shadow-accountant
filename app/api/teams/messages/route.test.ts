@@ -16,6 +16,8 @@ vi.mock('@/lib/teams/identity', () => ({ appUserByEmail: (...a: unknown[]) => ap
 vi.mock('@/lib/agent/ask', () => ({ askShadow: vi.fn() }))
 const followUpAction = vi.fn()
 const setFollowUpReminder = vi.fn()
+const approveReminder = vi.fn()
+const markReminderReceived = vi.fn()
 const createIssue = vi.fn()
 const listIssues = vi.fn()
 const notifyIssue = vi.fn()
@@ -29,6 +31,8 @@ vi.mock('@/lib/data', () => ({
   reassignTicket: vi.fn(),
   followUpAction: (...a: unknown[]) => followUpAction(...a),
   setFollowUpReminder: (...a: unknown[]) => setFollowUpReminder(...a),
+  approveReminder: (...a: unknown[]) => approveReminder(...a),
+  markReminderReceived: (...a: unknown[]) => markReminderReceived(...a),
   saveClientTranscript: vi.fn(),
   createIssue: (...a: unknown[]) => createIssue(...a),
   listIssues: (...a: unknown[]) => listIssues(...a),
@@ -118,6 +122,20 @@ describe('POST /api/teams/messages', () => {
     const res = await POST(req(JSON.stringify(activity)))
     expect(res.status).toBe(200)
     expect(appUserByEmail).toHaveBeenCalledWith('asha@x.in')
+  })
+
+  it('wires each approval button to its own lib/data function', async () => {
+    env.mockReturnValue({ appId: 'app', password: 'p', tenantId: 't' })
+    verify.mockResolvedValue(undefined)
+    type Approvals = { approve: (...a: unknown[]) => Promise<unknown>; received: (...a: unknown[]) => Promise<unknown> }
+    handle.mockImplementation(async (_a: unknown, deps: { approvals: Approvals }) => {
+      await deps.approvals.approve({ id: 'u1' }, 'ap1', 2)
+      await deps.approvals.received({ id: 'u1' }, 'ap1', 'f1')
+      return { status: 200 }
+    })
+    expect((await POST(req(JSON.stringify(activity)))).status).toBe(200)
+    expect(approveReminder.mock.calls).toEqual([[{ id: 'u1' }, 'ap1', 2]])
+    expect(markReminderReceived.mock.calls).toEqual([[{ id: 'u1' }, 'ap1', 'f1']])
   })
 
   it('wires follow-up card clicks to lib/data followUpAction', async () => {

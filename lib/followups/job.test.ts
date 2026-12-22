@@ -24,6 +24,8 @@ vi.mock('@/lib/teams/store', () => ({
     throw new Error('real Teams store must not be used in tests')
   },
 }))
+const nudgeLedger = vi.hoisted(() => ({ read: vi.fn() }))
+vi.mock('@/lib/touches/nudge-store', () => ({ supabaseNudgeStore: () => ({ ledger: nudgeLedger.read }) }))
 vi.mock('./store', () => ({
   supabaseFollowUpStore: () => {
     throw new Error('real follow-up store must not be used in tests')
@@ -50,6 +52,9 @@ vi.mock('@/lib/team', async (importActual) => ({
   },
 }))
 
+import { askApproval, setApprovalCards } from '@/lib/touches/nudge-approval'
+import { emptyNudgeLedger } from '@/lib/touches/nudge-plan'
+import type { TouchMode } from '@/lib/touches/types'
 import {
   CLIENT_CONTEXT,
   MAX_SENDS_PER_RUN,
@@ -1316,5 +1321,86 @@ describe('client confirmations close follow-ups (specs/followups-closing.md)', (
     const res = await run(e, later('2026-11-16T11:30:00'))
     expect(e.store.rows.map((r) => r.source_message_id)).toEqual(['d1', 'd3'])
     expect(res.details).toMatchObject({ merged: 1 })
+  })
+})
+
+describe('no chase card for a document in a reminder approval card (specs/followup-approval.md)', () => {
+  const doc = (id: string, p: Partial<FollowUpRow> = {}) => row({ id, kind: 'document', due_at: ist('2026-11-18T19:00:00'), created_at: ist('2026-11-16T11:00:00'), ...p })
+  const asks = (o: Record<string, string>) => ({ approvalAsks: async () => new Map(Object.entries(o).map(([id, local]) => [id, ist(local)])) })
+  const chased = (e: Env) => e.connector.sent.map((s) => [s.card.id, s.card.what])
+  const THU = new Date(ist('2026-11-19T10:05:00'))
+
+  it('skips only the document that was asked about, and records nothing for it', async () => {
+    const e = env({ store: fakeStore({ rows: [doc('asked'), doc('other')] }) })
+    const r = await run(e, { now: THU }, asks({ asked: '2026-11-19T09:35:00' }))
+    expect(chased(e)).toEqual([['other', 'chase']])
+    expect(e.store.rows[0]).toMatchObject({ reminder_count: 0, last_reminded_at: null })
+    expect(JSON.stringify(r.details)).toContain('"askedInApproval":["asked"]')
+  })
+
+  it('chases again 2 business days after the approval cards stop', async () => {
+    const e = env({ store: fakeStore({ rows: [doc('d1')] }) })
+    const last = asks({ d1: '2026-11-19T10:00:00' }) // Thursday
+    for (const t of ['2026-11-20T10:05:00', '2026-11-20T18:50:00']) await run(e, { now: new Date(ist(t)) }, last)
+    expect(chased(e)).toEqual([])
+    await run(e, { now: new Date(ist('2026-11-21T10:05:00')) }, last) // Saturday
+    expect(chased(e)).toEqual([['d1', 'chase']])
+  })
+
+  it('the escalation after 3 chases, promises and repeat asks are not held back', async () => {
+    const rows = [
+      doc('d1', { reminder_count: 3, last_reminded_at: ist('2026-11-16T10:05:00') }),
+      row({ id: 'p1', kind: 'promise', due_at: ist('2026-11-19T17:00:00') }),
+      row({ id: 'r1', kind: 'repeat_ask' }),
+      doc('d2'),
+    ]
+    const e = env({ store: fakeStore({ rows }) })
+    const at = '2026-11-19T09:35:00'
+    await run(e, { now: THU }, asks({ d1: at, p1: at, r1: at, d2: at }))
+    expect(new Set(chased(e).map((x) => x.join()))).toEqual(new Set(['d1,missed', 'p1,due', 'r1,repeat']))
+  })
+
+  it('sends the chase when the approvals cannot be read, and says so', async () => {
+    const e = env({ store: fakeStore({ rows: [doc('d1')] }) })
+    const r = await run(e, { now: THU }, { approvalAsks: async () => Promise.reject(new Error('down')) })
+    expect(chased(e)).toEqual([['d1', 'chase']])
+    expect(JSON.stringify(r.details)).toContain('chase cards go out as usual: down')
+    expect(r.errors).toEqual([])
+  })
+
+  it('a dry run leaves it out of the cards it would send too', async () => {
+    const e = env({ store: fakeStore({ rows: [doc('d1')] }) })
+    const r = await run(e, { now: THU, write: false }, asks({ d1: '2026-11-19T09:35:00' }))
+    expect(JSON.stringify(r.details)).not.toContain('would_send')
+  })
+})
+
+describe('approval asks from the nudges ledger (the default)', () => {
+  const doc = row({ id: 'd1', kind: 'document', due_at: ist('2026-11-18T19:00:00'), created_at: ist('2026-11-16T11:00:00') })
+  const chasedWith = async (stored: { mode: TouchMode; cards: boolean; readable?: boolean }, env_: string) => {
+    vi.stubEnv('NUDGES_MODE', env_)
+    let ledger = askApproval(
+      emptyNudgeLedger(),
+      'ap1',
+      { clientId: 'c1', mode: stored.mode, since: ist('2026-11-17T11:00:00'), items: [{ followUpId: 'd1', n: 1, phrase: 'the bank statement' }] },
+      new Date(ist('2026-11-19T09:35:00')),
+    )
+    if (stored.cards) ledger = setApprovalCards(ledger, 'ap1', [{ serviceUrl: 'https://t.example', conversationId: 'c', activityId: 'a' }])
+    nudgeLedger.read.mockResolvedValue({ ledger, readable: stored.readable ?? true })
+    const e = env({ store: fakeStore({ rows: [{ ...doc }] }) })
+    await run(e, { now: new Date(ist('2026-11-19T10:05:00')) })
+    vi.unstubAllEnvs()
+    return e.connector.sent.length
+  }
+
+  it('holds the chase only for a posted card, in the current mode, with a readable ledger', async () => {
+    expect(await chasedWith({ mode: 'live', cards: true }, 'live')).toBe(0)
+    expect(await chasedWith({ mode: 'shadow', cards: true }, 'shadow')).toBe(0)
+    expect(await chasedWith({ mode: 'live', cards: false }, 'live')).toBe(1) // Nobody could be reached in Teams.
+    expect(await chasedWith({ mode: 'shadow', cards: true }, 'live')).toBe(1)
+    expect(await chasedWith({ mode: 'live', cards: true, readable: false }, 'live')).toBe(1)
+    nudgeLedger.read.mockClear()
+    expect(await chasedWith({ mode: 'live', cards: true }, 'off')).toBe(1)
+    expect(nudgeLedger.read).not.toHaveBeenCalled()
   })
 })

@@ -1,11 +1,13 @@
 'use server'
 // Follow-up buttons on the client page (Done / Not needed / Extend 1 day, Answered / Not a repeat, Remind client on).
-// All writes go through lib/data followUpAction / setFollowUpReminder (scoped by AppUser, read only in view as).
+// All writes go through lib/data (scoped by AppUser, read only in view as), which also keeps an open client reminder true.
 import { revalidatePath } from 'next/cache'
+import { after } from 'next/server'
 import { z } from 'zod'
 import { assertNotViewingAs, ForbiddenError, requireUser, ViewAsReadOnlyError } from '@/lib/auth/session'
-import { followUpAction, setFollowUpReminder } from '@/lib/data'
+import { followUpActionInReminder, moveReminderDate } from '@/lib/data'
 import { teamReminderAt } from '@/lib/followups/dates'
+import { showOnTeamsCards } from '@/lib/teams/approval-cards'
 import { REMINDER_BLOCKS } from '@/lib/touches/reminder-check'
 import type { FollowUpActionState } from '@/components/accountant/follow-ups'
 
@@ -42,7 +44,8 @@ export async function followUpFormAction(_prev: FollowUpActionState, formData: F
 
   try {
     assertNotViewingAs(user)
-    await followUpAction(user, parsed.data.id, parsed.data.action)
+    const changed = await followUpActionInReminder(user, parsed.data.id, parsed.data.action)
+    if (changed.length) after(() => showOnTeamsCards(changed))
   } catch (e) {
     const known = friendlyError(e)
     if (known) return { ok: false, error: known }
@@ -72,7 +75,8 @@ export async function followUpRemindAction(_prev: FollowUpActionState, formData:
 
   try {
     assertNotViewingAs(user)
-    await setFollowUpReminder(user, parsed.data.id, parsed.data.date, parsed.data.time)
+    const changed = await moveReminderDate(user, parsed.data.id, parsed.data.date, parsed.data.time)
+    if (changed.length) after(() => showOnTeamsCards(changed))
   } catch (e) {
     const known = friendlyError(e)
     if (known) return { ok: false, error: known }

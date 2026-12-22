@@ -6,6 +6,7 @@ import { Button } from '@/components/ui/button'
 import { BucketControl } from '@/components/accountant/bucket-control'
 import { ClientScopePanel } from '@/components/accountant/client-scope'
 import { FilesGrid } from '@/components/accountant/files-grid'
+import { ReminderApproval } from '@/components/accountant/reminder-approval'
 import { ScrollToHash } from '@/components/accountant/scroll-to-hash'
 import { FollowUpsPanel } from '@/components/accountant/follow-ups'
 import { ticketReadOnlyNote, formatDate, formatDateTime, safeHref } from '@/components/accountant/logic'
@@ -31,6 +32,7 @@ import {
   listDocuments,
   listFollowUps,
   listMeetings,
+  openReminderApproval,
   parentFolderName,
   SCOPE_EDIT_ROLES,
 } from '@/lib/data'
@@ -39,6 +41,7 @@ import { isWaitingOnUs } from '@/lib/data/waiting-side'
 import type { FollowUpView } from '@/lib/followups/types'
 import { followUpFormAction, followUpRemindAction } from './follow-up-actions'
 import { setWhatsappGroupAction } from './group-actions'
+import { reminderApprovalAction } from './reminder-approval-actions'
 import { saveMeetingNotesAction, scopeFormAction } from './scope-actions'
 
 export const metadata: Metadata = { title: 'Client' }
@@ -110,7 +113,7 @@ export default async function ClientPage({
   const client = await getClient(user, id)
   if (!client) notFound()
 
-  const [history, tickets, documents, meetings, timeline, bucket, followUps, parent, visibleClients, scope] = await Promise.all([
+  const [history, tickets, documents, meetings, timeline, bucket, followUps, parent, visibleClients, scope, reminder] = await Promise.all([
     getScoreHistory(user, id, 30),
     listConversations(user, { clientId: id }),
     listDocuments(user, id, { clientOnly: true }),
@@ -126,6 +129,11 @@ export default async function ClientPage({
       return [] as ClientListItem[]
     }),
     loadScope(user, id),
+    // Fails soft: the reminder can still be answered in Teams.
+    openReminderApproval(user, id).catch((e: unknown) => {
+      console.error('[client] reminder approval load failed', e)
+      return null
+    }),
   ])
   const parentFolder = parent
   const now = new Date()
@@ -203,6 +211,13 @@ export default async function ClientPage({
 
           <div id="follow-ups" className="scroll-mt-20">
             <Section title="Follow-ups">
+              {/* Always rendered: it keeps the answer's message when the reminder itself is gone. */}
+              <ReminderApproval
+                approval={reminder}
+                documents={Object.fromEntries((followUps ?? []).map((f) => [f.id, { item: f.item, askedAt: f.sourceAt }]))}
+                action={reminderApprovalAction}
+                user={{ role: user.role, viewingAs: Boolean(user.viewingAs) }}
+              />
               <FollowUpsPanel
                 items={followUps}
                 nowIso={now.toISOString()}

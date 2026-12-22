@@ -172,7 +172,7 @@ type Db = ReturnType<typeof createAdminSupabase>
  * Why Shadow cannot send a client reminder for this document (reminder-check.ts), or null when it can. Reads settings
  * touches_enabled and nudges_sent, the same switches the nudges job reads.
  */
-async function reminderBlockFor(db: Db, i: { clientId: string; followUpId: string; item: string }): Promise<string | null> {
+async function reminderBlockFor(db: Db, i: { clientId: string; followUpId: string; item: string; today?: Date }): Promise<string | null> {
   const { data, error } = await db.from('settings').select('key, value').in('key', [TOUCHES_ENABLED_KEY, NUDGES_LEDGER_KEY])
   if (error) throw new Error(`reminder settings: ${error.message}`)
   const value = (key: string) => ((data ?? []) as { key: string; value: string | null }[]).find((r) => r.key === key)?.value ?? null
@@ -230,7 +230,7 @@ export async function setFollowUpReminder(
   if (!scopeOf(user).all && !(await canAccessClient(db, user, row.client_id))) throw new ForbiddenError()
   if (CLOSED.includes(row.status)) throw new Error('This follow-up is already closed.')
   if (row.kind !== 'document') throw new Error('Only document requests get client reminders.')
-  const blocked = await reminderBlockFor(db, { clientId: row.client_id, followUpId: row.id, item: row.item })
+  const blocked = await reminderBlockFor(db, { clientId: row.client_id, followUpId: row.id, item: row.item, ...(istDate(when.at) === istDate(now.toISOString()) ? { today: now } : {}) })
   if (blocked) throw new Error(blocked)
 
   const patch: Database['public']['Tables']['follow_ups']['Update'] = {

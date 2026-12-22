@@ -5,8 +5,13 @@ import { ZodError } from 'zod'
 import { isAccountantRole, type AppUser } from '@/lib/auth/types'
 import { ForbiddenError, ViewAsReadOnlyError } from '@/lib/auth/roles'
 import type { FollowUpAction, FollowUpCardData, FollowUpView } from '@/lib/followups/types'
+import type { ApprovalAnswer } from '@/lib/data/reminder-approvals'
+import { APPROVAL_NOT_FOUND, APPROVAL_NOT_SAVED, APPROVAL_REFUSED, RECEIVED_NOT_DONE, TRIAL_OVER } from '@/lib/touches/nudge-approval'
+import type { ApprovalView } from '@/lib/touches/nudge-job'
 import { REMINDER_BLOCKS } from '@/lib/touches/reminder-check'
 import {
+  APPROVAL_VERB,
+  approvalCard,
   cardAttachment,
   closeTicketCard,
   escalationCard,
@@ -17,6 +22,7 @@ import {
   ISSUE_VERB,
   issueDraftCard,
   myIssuesCard,
+  parseApprovalAction,
   parseCardAction,
   parseIssueDraftAction,
   parseFollowUpAction,
@@ -93,6 +99,16 @@ export type BotFollowUps = {
   remind: (user: AppUser, id: string, date: string, time: string, now?: Date) => Promise<FollowUpView>
 }
 
+export type BotApprovals = {
+  /**
+   * lib/data approveReminder and markReminderReceived: the client's senior_accountant or intern, or an admin. They only
+   * record the answer; the nudges job sends. Throw ForbiddenError, or an Error with a message that is safe to show
+   * (APPROVAL_NOT_FOUND, APPROVAL_NOT_SAVED, REMINDER_BLOCKS).
+   */
+  approve: (user: AppUser, id: string, rev: number, now?: Date) => Promise<ApprovalAnswer>
+  received: (user: AppUser, id: string, followUpId: string, now?: Date) => Promise<ApprovalAnswer>
+}
+
 export type BotIssues = {
   /** lib/data createIssue: any role, from the session user. Throws ViewAsReadOnlyError, ZodError or IssueRuleError. */
   create: (user: AppUser, input: unknown, opts: { source: IssueSource; context?: unknown; now?: Date }) => Promise<IssueRow>
@@ -109,6 +125,8 @@ export type BotDeps = {
   ask: AskShadow
   data: BotData
   followUps: BotFollowUps
+  /** Approval of client reminders (specs/followup-approval.md). */
+  approvals: BotApprovals
   /** 1:1 chat memory and pending saves (table teams_chat). */
   chat: TeamsChatStore
   /** lib/data saveClientTranscript: checks the user's access to the client again. */
@@ -477,6 +495,7 @@ async function handleCardAction(activity: Activity, deps: BotDeps): Promise<BotR
   if (isFollowUpVerb(activity.value)) return handleFollowUpAction(activity, deps)
   if (isSaveVerb(activity.value)) return handleSaveAction(activity, deps)
   if (verbOf(activity.value) === REMIND_VERB) return handleRemindAction(activity, deps)
+  if (verbOf(activity.value) === APPROVAL_VERB) return handleApprovalAction(activity, deps)
   if (verbOf(activity.value) === ISSUE_VERB) return handleIssueAction(activity, deps)
   const data = parseCardAction(activity.value)
   if (!data || !refMatchesTicket(data)) return invokeBadRequest(INVALID_CARD)
@@ -727,6 +746,57 @@ async function handleRemindAction(activity: Activity, deps: BotDeps): Promise<Bo
     { siteUrl: deps.siteUrl, handled: { action: data.action === 'set' ? 'set' : 'cancelled', by: user.name, at } },
   )
   return invokeCard(card)
+}
+
+// ---------------------------------------------------------------- approval card clicks (client reminders)
+
+function approvalError(e: unknown): string {
+  if (e instanceof ViewAsReadOnlyError) return e.message
+  if (e instanceof ForbiddenError) return REFUSAL
+  const message = e instanceof Error ? e.message : ''
+  if (message === APPROVAL_NOT_FOUND || message === APPROVAL_NOT_SAVED || message === TRIAL_OVER || REMINDER_BLOCKS.includes(message)) return message
+  console.error('[teams-bot] reminder approval failed:', message || String(e))
+  return FAILED
+}
+
+// Accountants may press this card, unlike the alert cards: approving is their job here. The click only records the
+// answer (settings 'nudges_sent'); the nudges job checks again and sends. Every posted copy is updated after the answer.
+async function handleApprovalAction(activity: Activity, deps: BotDeps): Promise<BotReply> {
+  const data = parseApprovalAction(activity.value)
+  if (!data) return invokeBadRequest(INVALID_CARD)
+  const who = await identify(activity, deps)
+  if (who.kind === 'unknown') return invokeMessage(NOT_SET_UP)
+  if (who.kind === 'failed') return invokeMessage(LOOKUP_FAILED)
+  const { user } = who
+  const now = (deps.now ?? (() => new Date()))()
+
+  let r: ApprovalAnswer
+  try {
+    r =
+      data.action === 'approve'
+        ? await deps.approvals.approve(user, data.id, data.rev, now)
+        : await deps.approvals.received(user, data.id, data.followUpId, now)
+  } catch (e) {
+    return invokeMessage(approvalError(e))
+  }
+
+  // Received after the message was sent, or after the day: the reminder cannot change, so say what was recorded.
+  const kept = r.ok && data.action === 'received' ? r.view.approval.items.find((x) => x.followUpId === data.followUpId) : undefined
+  const note = !r.ok ? APPROVAL_REFUSED[r.refusal] : r.notDone ? RECEIVED_NOT_DONE : kept ? `Marked as received by ${user.name}: ${kept.phrase}` : undefined
+  const build = (v: ApprovalView, n?: string) => approvalCard(v, { siteUrl: deps.siteUrl, now, note: n })
+  if (r.ok) {
+    const views = r.also ? [r.view, r.also] : [r.view]
+    later(deps, 'approval card update', async () => {
+      const results = await Promise.allSettled(
+        views.flatMap((v) => {
+          const out = cardAttachment(build(v, v.id === r.view.id ? note : undefined))
+          return v.approval.cards.map((c) => deps.connector.update(c.serviceUrl, c.conversationId, c.activityId, out))
+        }),
+      )
+      for (const x of results) if (x.status === 'rejected') console.error('[teams-bot] approval card update failed:', errorMessage(x.reason))
+    })
+  }
+  return invokeCard(build(r.view, note))
 }
 
 // ---------------------------------------------------------------- messages

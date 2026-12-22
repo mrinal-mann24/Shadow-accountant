@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { parseEnabled } from './ledger'
 import { emptyNudgeLedger, type NudgeLedger } from './nudge-plan'
 import {
   CLIENT_NOT_ON_REMINDERS,
@@ -52,5 +53,18 @@ describe('reminderBlock (can Shadow actually send the reminder?)', () => {
     expect(nudgesMode(undefined)).toBe('off')
     expect(nudgesMode(' Live ')).toBe('live')
     expect(nudgesMode('yes')).toBe('off')
+  })
+})
+
+describe('nudgesClientIds', () => {
+  const raw = (extra: object) => parseEnabled(JSON.stringify({ clientIds: [A], enabledAt: '2026-12-03T06:52:05Z', nudgesFrom: '2026-12-03T11:50:44Z', ...extra }))
+  const block = (e: TouchesEnabled | null) => reminderBlock({ clientId: A, followUpId: 'f1', item: 'Bank statement', enabled: e, ledger: emptyNudgeLedger(), mode: 'live' })
+  it('limits reminders only; a bad value allows none and leaves touches on', () => {
+    expect(block(raw({}))).toBeNull()
+    expect(block(raw({ nudgesClientIds: [A] }))).toBeNull()
+    for (const bad of [[], 'all', ['x'], null]) {
+      expect(raw({ nudgesClientIds: bad })?.clientIds).toEqual([A])
+      expect(block(raw({ nudgesClientIds: bad }))).toBe(CLIENT_NOT_ON_REMINDERS)
+    }
   })
 })
