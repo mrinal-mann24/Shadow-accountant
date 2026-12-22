@@ -83,7 +83,7 @@ export type DeliveryCheck = { delivered_ids: string[] }
  * what came after it), given for a client's confirmation ("Done", "Email sent") and for a client file sent right
  * after our request, so the model can tell what "Done" or "1234.zip" delivers (specs/followups-closing.md).
  */
-export type DeliveryEvidence = { kind: 'message' | 'file'; text: string; at: string; from?: 'team' | 'client'; context?: ScanMessage[] }
+export type DeliveryEvidence = { kind: 'message' | 'file'; text: string; at: string; from?: 'team' | 'team_sent' | 'client'; context?: ScanMessage[] }
 
 /** Options for the team extraction. `meetingNotes`: the message looks like pasted minutes (prefilter looksLikeMeetingNotes). */
 export type TeamOptions = { meetingNotes?: boolean }
@@ -96,7 +96,8 @@ export interface FollowUpAI {
   client(msg: ScanMessage, context: ScanMessage[], open: OpenItem[]): Promise<ClientExtraction>
   /**
    * `evidence` is a message body or a file name (+ caption). Returns ids from `open` it delivers, or []. `from: 'team'`
-   * marks our team's message confirming it received a document ("Thanks for sharing the bank statements").
+   * marks our team's message confirming it received a document ("Thanks for sharing the bank statements"),
+   * 'team_sent' our team's message or file sent right after a promise, with the chat from the promise on as context.
    */
   delivered(evidence: DeliveryEvidence, open: OpenItem[]): Promise<DeliveryCheck>
   /**

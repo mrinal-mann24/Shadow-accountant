@@ -19,7 +19,7 @@ import { nudgesMode } from '@/lib/touches/reminder-check'
 import type { DeliveryTarget, NotificationKind, ResolveUser, TeamsConnector, TeamsStore } from '@/lib/teams/types'
 import { defaultDocumentDue, isBusinessDay, istDate, resolveDue } from './dates'
 import { createFollowUpAI } from './extract'
-import { CONFIRM_RESOLVED_BY, confirmationContext, fileReplyRequest, planConfirmation, type CloseEntry } from './confirm'
+import { CONFIRM_RESOLVED_BY, confirmationContext, fileReplyRequest, planConfirmation, promiseContext, type CloseEntry } from './confirm'
 import { sameItem } from './dedupe'
 import {
   isAckOnly,
@@ -530,7 +530,7 @@ async function scanMessage(ctx: ScanCtx, m: NewMessage): Promise<void> {
 
       const promises = openOf(ctx, 'promise', atMs)
       if (promises.length) {
-        const check = await ctx.ai.delivered(evidence, promises.map((e) => e.item))
+        const check = await ctx.ai.delivered(await sentAfterPromise(ctx, evidence, promises), promises.map((e) => e.item))
         await resolveDone(ctx, check.delivered_ids, promises, by)
       }
 
@@ -626,8 +626,9 @@ async function scanUpload(ctx: ScanCtx, u: NewUpload): Promise<void> {
   const teamFile = !isClientFile({ sender_phone: u.sender_phone }, ctx.team)
   const targets = openOf(ctx, teamFile ? 'promise' : 'document', ms(u.uploaded_at))
   if (!targets.length) return
-  const evidence: DeliveryEvidence = { kind: 'file', text: u.file_name, at: u.uploaded_at }
-  if (!teamFile) {
+  let evidence: DeliveryEvidence = { kind: 'file', text: u.file_name, at: u.uploaded_at }
+  if (teamFile) evidence = await sentAfterPromise(ctx, evidence, targets)
+  else {
     // A client file right after our request ("can you share the Tally backup?" then "1234 (2).zip") is read with that
     // request, so a generic name can still deliver it (specs/followups-closing.md).
     const context = await ctx.store.contextBefore(ctx.clientId, u.uploaded_at, CLIENT_CONTEXT)
@@ -636,6 +637,12 @@ async function scanUpload(ctx: ScanCtx, u: NewUpload): Promise<void> {
   }
   const check = await ctx.ai.delivered(evidence, targets.map((e) => e.item))
   await resolveDone(ctx, check.delivered_ids, targets, { at: u.uploaded_at, resolved_upload_id: u.upload_id })
+}
+
+/** Our message or file with the chat from the promise on, when an open promise was made just before it (promiseContext). */
+async function sentAfterPromise(ctx: ScanCtx, evidence: DeliveryEvidence, promises: OpenEntry[]): Promise<DeliveryEvidence> {
+  const context = promiseContext(await ctx.store.contextBefore(ctx.clientId, evidence.at, CLIENT_CONTEXT), promises.map((e) => ({ ...closeEntry(e), item: e.item.item })), evidence.text)
+  return context ? { ...evidence, from: 'team_sent', context } : evidence
 }
 
 function closeEntry(e: OpenEntry): CloseEntry {

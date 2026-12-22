@@ -61,11 +61,12 @@ function endOfIstDay(now: Date): string {
  * Open or missed follow-ups across the user's clients that need attention: due by the end of today (IST) or a
  * repeat ask. Most overdue first (due time, or created time when there is none). Default limit 20.
  * Items found while scanning old messages (isHistoryItem) are left out; the client page still shows them.
- * `since` (Home) also leaves out items due before it, and repeat asks raised before it.
+ * `since` (Home) also leaves out items due before it, and repeat asks raised before it. `before` is the other half:
+ * only the items `since` with the same time leaves out.
  */
 export async function listDueFollowUps(
   user: AppUser,
-  o: { limit?: number; now?: Date; since?: Date } = {},
+  o: { limit?: number; now?: Date; since?: Date; before?: Date } = {},
 ): Promise<FollowUpView[]> {
   const db = createAdminSupabase()
   const ids = await scopedClientIds(db, user)
@@ -97,7 +98,8 @@ export async function listDueFollowUps(
   const byId = new Map<string, FollowUpRow>()
   for (const r of all) if (!byId.has(r.id)) byId.set(r.id, toFollowUpRow(r))
   const key = (r: FollowUpRow) => r.due_at ?? r.created_at
-  const rows = [...byId.values()].sort((a, b) => Date.parse(key(a)) - Date.parse(key(b)) || a.id.localeCompare(b.id))
+  const before = o.before?.getTime() ?? Infinity
+  const rows = [...byId.values()].filter((r) => Date.parse(key(r)) < before).sort((a, b) => Date.parse(key(a)) - Date.parse(key(b)) || a.id.localeCompare(b.id))
   // History needs the source message time, so filter the views and only then apply the limit.
   const out: FollowUpView[] = []
   for (const part of chunk(rows)) {

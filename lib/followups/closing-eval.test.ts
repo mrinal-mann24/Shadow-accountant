@@ -3,7 +3,7 @@ import { CLOSING_CASES, DUPLICATE_CASES, NOTES_CASES, simulateClose } from './cl
 import { CONFIRM_RESOLVED_BY, RULE_MAX_AGE_MS, planConfirmation } from './confirm'
 import { normaliseItem, sameItem } from './dedupe'
 import { isBareConfirmation, isClientConfirmation, isDeliveryConfirmation, isRuleConfirmation, looksLikeMeetingNotes } from './prefilter'
-import { buildDeliveryPrompt, buildTeamPrompt, MEETING_NOTES_NOTE } from './prompt'
+import { buildDeliveryPrompt, buildTeamPrompt, MEETING_NOTES_NOTE, TEAM_SENT_NOTE } from './prompt'
 
 // Deterministic eval for closing follow-ups (specs/followups-closing.md): no model. The model is a spy that closes
 // nothing, so what closes here is the rule alone; the live model is scored by scripts/followups-closing-eval.ts.
@@ -53,6 +53,26 @@ describe('closing eval: routing and the rule (no model)', () => {
     expect(zip.calls[0].evidence).toMatchObject({ kind: 'file', context: [expect.objectContaining({ message_id: 't1' })] })
     const img = await simulateClose(CLOSING_CASES.find((c) => c.id === 'n10-generic-image-no-request')!, { delivered: never() })
     expect(img.calls[0].evidence.context).toBeUndefined()
+  })
+
+  it('our delivery carries the promise it follows; a bare photo only when an image was promised', async () => {
+    const call = async (id: string) => (await simulateClose(CLOSING_CASES.find((c) => c.id === id)!, { delivered: never() })).calls[0]
+    const zip = await call('c42-backup-numeric-zip')
+    expect(zip.evidence).toMatchObject({ from: 'team_sent' })
+    expect(zip.evidence.context?.[0].message_id).toBe('t1') // the latest promise before the file
+    expect(buildDeliveryPrompt(zip.evidence, zip.open)).toContain(TEAM_SENT_NOTE)
+    const photo = await call('n45-bare-image-is-not-work')
+    expect(photo.evidence.context).toBeUndefined()
+    expect(buildDeliveryPrompt(photo.evidence, photo.open)).not.toContain(TEAM_SENT_NOTE)
+    const c = CLOSING_CASES.find((x) => x.id === 'n45-bare-image-is-not-work')!
+    // File names with spaces are bare photos too, and an old image promise out of the recent chat does not open the gate.
+    const named = await simulateClose({ ...c, evidence: { kind: 'file', from: 'team', name: 'WhatsApp Image 2026-12-22 at 10.30.jpeg', at: c.evidence.at } }, { delivered: never() })
+    expect(named.calls[0].evidence.context).toBeUndefined()
+    const old = { ...c.open[0], id: 'p-old', item: 'Share the screenshot', source: 'long-ago' }
+    const mixed = await simulateClose({ ...c, open: [old, c.open[0]] }, { delivered: never() })
+    expect(mixed.calls[0].evidence.context).toBeUndefined()
+    const qr = await simulateClose({ ...c, open: [{ ...c.open[0], item: 'Share payment QR code' }] }, { delivered: never() })
+    expect(qr.calls[0].evidence.from).toBe('team_sent')
   })
 
   it('a stale request (older than 7 days) goes to the model, not the rule', () => {

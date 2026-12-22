@@ -29,6 +29,10 @@ export const CONFIRM_CONTEXT_MAX = 8
 /** A client file counts as a reply to a request only within this many messages after it. */
 export const FILE_REPLY_WINDOW = 6
 
+/** An image file with no words: "[File shared: 3EB07E5A.jpg]" or a file name ("Screenshot (12).png"). */
+const BARE_IMAGE_RE = /^(?:\[File shared:[^\]]*\.(?:jpe?g|png|webp)\]|[^\[\]\n]+\.(?:jpe?g|png|webp))$/i
+const IMAGE_ITEM_RE = /\b(?:qr|screen ?shots?|photos?|images?|pictures?|scans?)\b/i
+
 /** An open (or missed) item as the closing plan sees it. */
 export type CloseEntry = {
   id: string
@@ -117,6 +121,23 @@ export function confirmationContext<T extends CloseContextMessage>(context: T[],
   const at = requestId ? context.findIndex((m) => m.message_id === requestId) : -1
   const from = at >= 0 ? at : Math.max(0, context.length - 4)
   return context.slice(from).slice(-CONFIRM_CONTEXT_MAX)
+}
+
+/**
+ * Our own later message or file right after our promise ("will share the backup", then "010001.zip"): the chat from the
+ * promise on, so the model can read a generic file name or a short "filed" with the promise it keeps (22 Dec 2026: kept
+ * promises stayed "missed"). Undefined when no open promise was made within FILE_REPLY_WINDOW messages, and for an image
+ * with no words unless a promise was to send an image: a bare photo is no proof of work, so it is read by its name alone.
+ */
+export function promiseContext<T extends CloseContextMessage>(
+  context: T[],
+  promises: (CloseEntry & { item: string })[],
+  sent: string,
+): T[] | undefined {
+  const bareImage = BARE_IMAGE_RE.test(sent.trim())
+  const recent = context.slice(-FILE_REPLY_WINDOW)
+  const from = lastRequest(recent, promises.filter((e) => e.kind === 'promise' && (!bareImage || IMAGE_ITEM_RE.test(e.item))))
+  return from ? recent.slice(from.index) : undefined
 }
 
 /**

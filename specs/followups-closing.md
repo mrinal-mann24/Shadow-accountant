@@ -146,3 +146,16 @@ To stop writes at once without a deploy, remove `follow-ups` from `JOBS_WRITE_ON
 
 Files: `lib/followups/{prefilter,confirm,dedupe,job,prompt,extract,store,types,closing-cases}.ts`, tests
 `lib/followups/{closing-eval,job,store}.test.ts`, `scripts/followups-closing-eval.ts`.
+
+## Our own delivery right after a promise (22 Dec 2026)
+
+Home showed kept promises as missed: the backup sent as `010001.zip`, a payment QR sent as a photo, "GSTR-3B filled for
+November" four minutes after "will proceed with filing". Our message was checked without the promise it followed.
+
+- Our message or file within 6 messages of an open promise is now read with the chat from the latest such promise on
+  (`promiseContext`, `from: 'team_sent'`). The extra rules (`TEAM_SENT_NOTE`) go in the prompt only for these checks.
+- A photo with no words is read this way only when an image was promised (QR code, screenshot, photo, scan).
+- Work needs words that say it is done, and the period must match.
+- Not covered: a promise kept more than 6 messages later under a generic name, and items already missed before this change
+  (their messages are not read again). The team marks those done.
+- Cases c40 to c42 and n40 to n46 in `lib/followups/closing-cases.ts`.

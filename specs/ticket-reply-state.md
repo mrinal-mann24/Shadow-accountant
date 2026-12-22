@@ -138,3 +138,12 @@ council already makes, and the recent window query also selects the existing `cl
 
 Code only, no data change to undo. Revert the commit; the next council run uses the old rules. Tickets touched while
 the rule was live keep their direction until their next message.
+
+## Old SLA flags (22 Dec 2026)
+
+`sla_breached` now belongs to the latest wait. Home counted tickets as breached that the team had answered in time,
+because nothing cleared an earlier breach. The council clears it when the client's message starts a new wait (we spoke
+last, or the ticket was closed), and in the SLA step when the team answered the last client message within the SLA time.
+A chase in the same wait, a holding reply ("will check"), an automatic message from Shadow or a late reply keeps it. An earlier breach is therefore not kept once a new wait starts.
+
+Home also says how many older tickets still wait on us and how many older follow-ups are due, next to its 7-day numbers.

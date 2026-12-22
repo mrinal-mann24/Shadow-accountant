@@ -4,6 +4,7 @@ import { createAdminSupabase } from '@/lib/supabase/admin'
 import { maskCredentials, maskTaxIds } from '@/lib/ai/redact'
 import { DEFAULT_SLA_MINUTES } from '@/lib/scoring'
 import { effectiveDirection, getTeamNumbers } from '@/lib/team'
+import { isHoldingReply } from '@/lib/followups/prefilter'
 import { isAutoTouchText } from '@/lib/touches/templates'
 import type { Insert, Update } from '@/lib/db/types'
 import { breakClientReopenTie, breakTeamReplyTie, combineVotes, validateVote } from './decide'
@@ -370,9 +371,16 @@ function touch(
   at: string,
   prevTeamBody: string | null,
 ): Update<'conversations'> {
+  const turnKept = keepsTurn(direction, m.body, prevTeamBody)
+  // The client writes after our reply (or on a closed ticket): a new wait with its own SLA clock, so an old breach
+  // must not carry over. A chase in the same wait keeps it.
+  // So does a chase after only a holding reply ("will check").
+  const newWait =
+    !turnKept && direction === 'incoming' && (!!c.closed_at || (c.last_message_direction === 'outgoing' && !isHoldingReply(prevTeamBody)))
   return {
     last_message_at: later(c.last_message_at, m.message_timestamp),
-    ...(keepsTurn(direction, m.body, prevTeamBody) ? {} : { last_message_direction: direction }),
+    ...(turnKept ? {} : { last_message_direction: direction }),
+    ...(newWait ? { sla_breached: false } : {}),
     message_count: c.message_count + 1,
     updated_at: at,
   }
@@ -571,7 +579,8 @@ async function settleBillTickets(
  * team replied in the client's chat within sla_minutes of that message. The reply check reads client_messages
  * directly (effective direction, any processing state), so a reply the council has not attached to this
  * ticket yet (backlog, no_action, or attached to another ticket) does not cause a false breach. Our automatic
- * touches are not a reply.
+ * touches are not a reply. A ticket already flagged is unflagged by the same rule: it was late on an earlier client
+ * message, and the team has since answered the last one in time (a holding reply does not clear it).
  */
 async function markSlaBreaches(
   store: CouncilStore,
@@ -581,7 +590,7 @@ async function markSlaBreaches(
   team: Set<string>,
   result: JobResult,
   skip: ReadonlySet<string> = new Set(),
-): Promise<{ slaMinutes: number; breached: string[]; answeredInTime: string[] }> {
+): Promise<{ slaMinutes: number; breached: string[]; answeredInTime: string[]; cleared: string[] }> {
   try {
     const slaMinutes = (await store.slaMinutes()) ?? DEFAULT_SLA_MINUTES
     // Clock time, 24x7 (accountants work any time): late once sla_minutes pass with no team reply.
@@ -590,21 +599,31 @@ async function markSlaBreaches(
     const candidates = (await store.slaCandidates(clientIds, before)).filter((c) => !skip.has(c.id))
     const breached: string[] = []
     const answeredInTime: string[] = []
+    const cleared: string[] = []
     for (let i = 0; i < candidates.length; i += 10) {
       const part = candidates.slice(i, i + 10)
       const replied = await Promise.all(
         part.map(async (c) => {
           const until = new Date(new Date(c.last_message_at).getTime() + slaMinutes * 60_000).toISOString()
           const msgs = await store.messagesBetween(c.client_id, c.last_message_at, until)
-          return msgs.some((x) => isTeamReply(x, team))
+          return msgs.some((x) => isTeamReply(x, team) && !(c.sla_breached && isHoldingReply(x.body)))
         }),
       )
-      part.forEach((c, j) => (replied[j] ? answeredInTime : breached).push(c.id))
+      part.forEach((c, j) => {
+        if (replied[j]) (c.sla_breached ? cleared : answeredInTime).push(c.id)
+        else if (!c.sla_breached) breached.push(c.id)
+      })
     }
     if (write && breached.length) await store.markSlaBreached(breached)
-    return { slaMinutes, breached, answeredInTime }
+    if (write) {
+      for (const id of cleared) {
+        await store.updateConversation(id, { sla_breached: false, updated_at: now.toISOString() })
+        result.written++
+      }
+    }
+    return { slaMinutes, breached, answeredInTime, cleared }
   } catch (e) {
     result.errors.push(`sla: ${errorText(e)}`)
-    return { slaMinutes: DEFAULT_SLA_MINUTES, breached: [], answeredInTime: [] }
+    return { slaMinutes: DEFAULT_SLA_MINUTES, breached: [], answeredInTime: [], cleared: [] }
   }
 }

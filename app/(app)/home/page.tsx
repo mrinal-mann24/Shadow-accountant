@@ -40,11 +40,17 @@ export const maxDuration = 60
 /** Rows shown in the Follow-ups due card. More are loaded so the KPI can count them. */
 const FOLLOW_UPS_SHOWN = 8
 const FOLLOW_UPS_COUNTED = 50
+/** Older ones are only counted, so the card says how many the week view leaves out. */
+const OLDER_FOLLOW_UPS_COUNTED = 200
 
-/** Fails soft (null) while the follow_ups table is not there yet. Only items due inside the Home window. */
-async function loadDueFollowUps(user: AppUser, now: Date): Promise<FollowUpView[] | null> {
+/** Fails soft (null) while the follow_ups table is not there yet. Items due inside the Home window, or before it. */
+async function loadDueFollowUps(user: AppUser, now: Date, part: 'window' | 'older'): Promise<FollowUpView[] | null> {
+  const start = homeWindowStart(now)
   try {
-    return await listDueFollowUps(user, { limit: FOLLOW_UPS_COUNTED, now, since: homeWindowStart(now) })
+    return await listDueFollowUps(
+      user,
+      part === 'window' ? { limit: FOLLOW_UPS_COUNTED, now, since: start } : { limit: OLDER_FOLLOW_UPS_COUNTED, now, before: start },
+    )
   } catch (e) {
     console.error('[home] follow-ups load failed', e)
     return null
@@ -59,13 +65,14 @@ function KpiWord({ children }: { children: React.ReactNode }) {
 export default async function HomePage() {
   const user = await requireUser()
   const now = new Date()
-  const [scopedClients, scopedAllClients, scopedOpenTickets, activity, scopedDueFollowUps] = await Promise.all([
+  const [scopedClients, scopedAllClients, scopedOpenTickets, activity, scopedDueFollowUps, scopedOlderFollowUps] = await Promise.all([
     listClients(user),
     // Every status, so the "My clients" count nests subgroups exactly as the Clients page does.
     listClients(user, { status: 'all' }),
     listConversations(user, { status: 'open' }),
     listRecentActivity(user, { sinceHours: 24, limit: 40, clientOnly: true }),
-    loadDueFollowUps(user, now),
+    loadDueFollowUps(user, now, 'window'),
+    loadDueFollowUps(user, now, 'older'),
   ])
   // Test clients are not real work: left out of every Home count, the queue and the buckets (lib/test-clients.ts).
   // They stay on the Tickets and Clients pages.
@@ -73,11 +80,12 @@ export default async function HomePage() {
   const allClients = withoutTestClients(scopedAllClients, (c) => c.id)
   const openTickets = withoutTestClients(scopedOpenTickets, (t) => t.clientId)
   const dueFollowUps = scopedDueFollowUps ? withoutTestClients(scopedDueFollowUps, (f) => f.clientId) : null
+  const olderFollowUps = withoutTestClients(scopedOlderFollowUps ?? [], (f) => f.clientId).length
   const buckets = new Map(await Promise.all(clients.map(async (c) => [c.id, await getClientBucket(c.id)] as const)))
   // Home works the team's own queue for this week: the client spoke last, inside the Home window. Everything else
   // (waiting on a client, our reply last, quiet for longer) stays on the Tickets page.
   const ourTickets = needsYouNow(openTickets, now)
-  const onTickets = openTickets.length - ourTickets.length
+  const olderWaiting = openTickets.filter(isWaitingOnUs).length - ourTickets.length
   const kpis = computeHomeKpis(clients, ourTickets)
   // Same rule as the Clients page: active HubSpot deals, subgroups counted inside their main group.
   const myClientGroups = groupClients(allClients).clients
@@ -126,8 +134,8 @@ export default async function HomePage() {
           label="Waiting on us"
           value={kpis.openTickets}
           hint={
-            onTickets > 0
-              ? `Client waiting, last ${HOME_WINDOW_DAYS} days. ${onTickets} more on Tickets`
+            olderWaiting > 0
+              ? `Client waiting, last ${HOME_WINDOW_DAYS} days. ${olderWaiting} older still waiting`
               : `Client waiting, last ${HOME_WINDOW_DAYS} days`
           }
           href="/tickets"
@@ -160,7 +168,7 @@ export default async function HomePage() {
               followUpsDue
             )
           }
-          hint={overdue > 0 ? `${overdue} overdue` : 'Due today or waiting'}
+          hint={`${overdue > 0 ? `${overdue} overdue` : 'Due today or waiting'}${olderFollowUps > 0 ? `. ${olderFollowUps}${(scopedOlderFollowUps?.length ?? 0) >= OLDER_FOLLOW_UPS_COUNTED ? '+' : ''} older not shown` : ''}`}
           alert={overdue > 0}
           href="#follow-ups"
           className="anim-d5"
@@ -186,6 +194,7 @@ export default async function HomePage() {
         >
           <p className="mb-3 -mt-2 text-[13px] text-muted-foreground">
             Client spoke last, in the last {HOME_WINDOW_DAYS} days. Most urgent first: SLA breached, then longest wait.
+            {olderWaiting > 0 && ` ${olderWaiting} older ${olderWaiting === 1 ? 'ticket is' : 'tickets are'} still waiting: open All tickets.`}
           </p>
           <TicketList tickets={tickets} now={now} readOnlyNote={ticketReadOnlyNote(user)} emptyText="No client is waiting this week. Older tickets are on Tickets." />
         </Section>

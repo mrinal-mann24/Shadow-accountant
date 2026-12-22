@@ -422,7 +422,7 @@ describe('promises', () => {
     e.ai.delivered.mockImplementation(async (_ev: unknown, open: { id: string }[]) => ({ delivered_ids: open.map((x) => x.id) }))
     const res = await run(e, { now: new Date(ist('2026-11-18T20:00:00')) })
     expect(e.ai.delivered).toHaveBeenCalledWith(
-      { kind: 'message', text: 'Here is the GST working, attached', at: ist('2026-11-18T16:00:00') },
+      { kind: 'message', text: 'Here is the GST working, attached', at: ist('2026-11-18T16:00:00'), from: 'team_sent', context: [expect.objectContaining({ message_id: 'm1' })] },
       [expect.objectContaining({ id: 'fu1', kind: 'promise' })],
     )
     expect(e.store.rows[0]).toMatchObject({ status: 'done', resolved_by: 'ai', resolved_message_id: 'm2' })
@@ -435,7 +435,7 @@ describe('promises', () => {
     e.store.uploads.push(upload('u1', '2026-11-18T11:30:00', { team: true, name: 'GST working.xlsx' }))
     e.ai.delivered.mockResolvedValue({ delivered_ids: ['fu1'] })
     await run(e)
-    expect(e.ai.delivered).toHaveBeenCalledWith({ kind: 'file', text: 'GST working.xlsx', at: ist('2026-11-18T11:30:00') }, [
+    expect(e.ai.delivered).toHaveBeenCalledWith({ kind: 'file', text: 'GST working.xlsx', at: ist('2026-11-18T11:30:00'), from: 'team_sent', context: [expect.objectContaining({ message_id: 'm1' })] }, [
       expect.objectContaining({ id: 'fu1' }),
     ])
     expect(e.store.rows[0]).toMatchObject({ status: 'done', resolved_upload_id: 'u1' })
@@ -929,6 +929,34 @@ describe('1) late delivery of a missed item', () => {
     await run(e, { now: new Date(ist('2026-11-18T18:05:00')) })
     expect(e.ai.delivered).toHaveBeenCalledWith(expect.objectContaining({ kind: 'message' }), [expect.objectContaining({ id: 'fu1', kind: 'promise' })])
     expect(e.store.rows[0]).toMatchObject({ status: 'done', resolved_message_id: 'm2' })
+  })
+})
+
+describe('our delivery right after a promise is read with that promise', () => {
+  const promised = () => msg('m1', '2026-11-18T11:00:00', { team: true, body: 'I will send the GST working by 5 pm today' })
+
+  it('a generic team file carries the chat from the promise on', async () => {
+    const e = env({ store: fakeStore({ messages: [promised()] }), ai: promiseAI('2026-11-18', '17:00') })
+    await run(e, { now: new Date(ist('2026-11-18T11:05:00')) })
+    e.store.messages.push(msg('m2', '2026-11-18T12:00:00', { team: true, body: '[File shared: 3EB0AD4A.xlsx]' }))
+    e.ai.delivered.mockImplementation(deliverAll)
+    await run(e, { now: new Date(ist('2026-11-18T12:05:00')) })
+    expect(e.ai.delivered).toHaveBeenCalledWith(
+      expect.objectContaining({ kind: 'message', from: 'team_sent', context: [expect.objectContaining({ message_id: 'm1' })] }),
+      [expect.objectContaining({ id: 'fu1' })],
+    )
+    expect(e.store.rows[0]).toMatchObject({ status: 'done', resolved_message_id: 'm2' })
+  })
+
+  it('a promise made many messages ago is not given as context', async () => {
+    const e = env({ store: fakeStore({ messages: [promised()] }), ai: promiseAI('2026-11-18', '17:00') })
+    await run(e, { now: new Date(ist('2026-11-18T11:05:00')) })
+    for (let i = 0; i < 7; i++) e.store.messages.push(msg(`c${i}`, `2026-11-18T11:1${i}:00`, { body: 'ok' }))
+    e.store.messages.push(msg('m2', '2026-11-18T12:00:00', { team: true, body: '[File shared: 3EB0AD4A.xlsx]' }))
+    await run(e, { now: new Date(ist('2026-11-18T12:05:00')) })
+    const file = e.ai.delivered.mock.calls.find((x) => (x[0] as { text: string }).text.includes('3EB0AD4A'))
+    expect(file).toBeDefined()
+    expect(file![0]).not.toHaveProperty('context')
   })
 })
 
