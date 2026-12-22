@@ -8,7 +8,7 @@
 //   - scripts/followups-closing-eval.ts (live model): the full decision, closes vs expected, false closes counted.
 // simulateClose runs the same steps as job.ts scanMessage / scanUpload for one piece of evidence.
 import { isReceiptAck, mentionsItem } from '@/lib/touches/nudge-plan'
-import { confirmationContext, fileReplyRequest, planConfirmation, type CloseEntry } from './confirm'
+import { confirmationContext, fileReplyRequest, planConfirmation, promiseContext, type CloseEntry } from './confirm'
 import { isAckOnly, isBareConfirmation, isClientConfirmation } from './prefilter'
 import type { DeliveryEvidence, FollowUpAI, FollowUpKind, OpenItem, ScanMessage, TeamExtraction } from './types'
 
@@ -416,6 +416,125 @@ export const CLOSING_CASES: ClosingCase[] = [
     path: 'plain',
     closes: [],
   },
+  // ------------------------------------------------------------ our own delivery after a promise (22 Dec 2026)
+  {
+    id: 'c40-qr-image-after-promise',
+    group: 'already_done',
+    note: 'We promised a payment QR; five minutes later our image with "kindly make the payment".',
+    open: [{ id: 'p-qr', kind: 'promise', item: 'Generate payment QR for Rs 12,400', source: 't1' }],
+    context: [
+      { id: 'c1', from: 'client', body: 'We can do now', at: T(17, '13:46') },
+      { id: 't1', from: 'team', body: 'Will generate a QR, give me few mins Sir', at: T(17, '13:46') },
+    ],
+    evidence: { kind: 'message', from: 'team', body: '[File shared: 3EB0AD4ABD.jpg] kindly make the payment sir', at: T(17, '13:51') },
+    path: 'plain',
+    closes: ['p-qr'],
+  },
+  {
+    id: 'c41-filed-after-proceed',
+    group: 'already_done',
+    note: '"Will proceed with filing", then "GSTR-3B filled for November" minutes later.',
+    open: [{ id: 'p-file', kind: 'promise', item: 'Proceed with GST filing after RCM payment', source: 't1' }],
+    context: [
+      { id: 'c1', from: 'client', body: '[File shared: 3BDE1FE18E.jpg]', at: T(15, '11:21') },
+      { id: 't1', from: 'team', body: 'Thanks will proceed with filing', at: T(15, '11:21') },
+      { id: 'c2', from: 'client', body: 'Ok', at: T(15, '11:24') },
+    ],
+    evidence: { kind: 'message', from: 'team', body: '[File shared: 3EB0DBB33A.jpg] GSTR-3B filled for November', at: T(15, '11:25') },
+    path: 'plain',
+    closes: ['p-file'],
+  },
+  {
+    id: 'c42-backup-numeric-zip',
+    group: 'already_done',
+    note: 'Two promises in one message; the numeric zip is the backup, it does not prove the entries.',
+    open: [
+      { id: 'p-backup', kind: 'promise', item: 'Share Tally backup', source: 't1' },
+      { id: 'p-entries', kind: 'promise', item: 'Upload vendor payments and inform client', source: 't0' },
+    ],
+    context: [
+      { id: 't0', from: 'team', body: 'Will upload the vendor payments and inform', at: T(14, '10:00') },
+      { id: 't1', from: 'team', body: 'Will account for these as well and share the backup', at: T(15, '17:56') },
+      { id: 't2', from: 'team', body: '[File shared: LM_034_2026-27 - Advance.pdf]', at: T(15, '18:13') },
+      { id: 'c1', from: 'client', body: '[File shared: Credit card Invoices.zip]', at: T(15, '18:16') },
+    ],
+    evidence: { kind: 'message', from: 'team', body: '[File shared: 010001.zip]', at: T(15, '19:01') },
+    path: 'plain',
+    closes: ['p-backup'],
+  },
+  {
+    id: 'n40-other-file-after-promise',
+    group: 'still_open',
+    note: 'We promised the backup; the next file is an invoice, by its name.',
+    open: [{ id: 'p-backup', kind: 'promise', item: 'Share Tally backup', source: 't1' }],
+    context: [{ id: 't1', from: 'team', body: 'Will share the backup today', at: T(15, '17:56') }],
+    evidence: { kind: 'message', from: 'team', body: '[File shared: LM_034_2026-27 - Advance.pdf]', at: T(15, '18:13') },
+    path: 'plain',
+    closes: [],
+  },
+  {
+    id: 'n41-challan-not-filing',
+    group: 'still_open',
+    note: 'We promised to file; we send the challan to pay first. The return is not filed yet.',
+    open: [{ id: 'p-file', kind: 'promise', item: 'File GSTR-3B for November', source: 't1' }],
+    context: [{ id: 't1', from: 'team', body: 'Will file GSTR-3B for November today', at: T(18, '10:00') }],
+    evidence: { kind: 'message', from: 'team', body: '[File shared: 3EB0C1D2E3.pdf] Sir please pay this challan, then we will file', at: T(18, '11:00') },
+    path: 'plain',
+    closes: [],
+  },
+  {
+    id: 'n42-screenshot-question',
+    group: 'still_open',
+    note: 'We promised a report; the image is a query about an entry.',
+    open: [{ id: 'p-mis', kind: 'promise', item: 'Share MIS report for November', source: 't1' }],
+    context: [{ id: 't1', from: 'team', body: 'Will share the November MIS by evening', at: T(18, '10:00') }],
+    evidence: { kind: 'message', from: 'team', body: '[File shared: 3EB0AA11BB.jpg] Sir what is this payment for?', at: T(18, '12:00') },
+    path: 'plain',
+    closes: [],
+  },
+  {
+    id: 'n44-other-month-return',
+    group: 'still_open',
+    note: 'The rest goes in the December return; the November return is what got filed.',
+    open: [{ id: 'p-dec', kind: 'promise', item: 'Report remaining invoices in December 2026 GSTR-1', source: 't1' }],
+    context: [{ id: 't1', from: 'team', body: 'We will report the remaining invoices in the December GSTR-1', at: T(11, '10:00') }],
+    evidence: { kind: 'message', from: 'team', body: '[File shared: 3EB089D041.jpg] GSTR1 for November 2026 is done', at: T(11, '11:24') },
+    path: 'plain',
+    closes: [],
+  },
+  {
+    id: 'n45-bare-image-is-not-work',
+    group: 'still_open',
+    note: 'We promised work; an image with no words does not say it is done.',
+    open: [{ id: 'p-pay', kind: 'promise', item: 'Process the payment updates', source: 't1' }],
+    context: [
+      { id: 'c1', from: 'client', body: 'Please update these payments', at: T(11, '15:50') },
+      { id: 't1', from: 'team', body: 'Will process the payment updates', at: T(11, '15:55') },
+    ],
+    evidence: { kind: 'message', from: 'team', body: '[File shared: 3EB09F53D0.jpg]', at: T(11, '16:05') },
+    path: 'plain',
+    closes: [],
+  },
+  {
+    id: 'n46-other-computation',
+    group: 'still_open',
+    note: 'A salary computation is not the promised expenditure computation.',
+    open: [{ id: 'p-exp', kind: 'promise', item: 'Share expenditure computation for each branch', source: 't1' }],
+    context: [{ id: 't1', from: 'team', body: 'Will share the expenditure computation for each branch', at: T(14, '14:00') }],
+    evidence: { kind: 'message', from: 'team', body: "[File shared: Salary Computation_Nov'26.xlsx]", at: T(14, '15:31') },
+    path: 'plain',
+    closes: [],
+  },
+  {
+    id: 'n43-other-return-filed',
+    group: 'still_open',
+    note: 'We promised GSTR-3B; GSTR-1 is what got filed.',
+    open: [{ id: 'p-3b', kind: 'promise', item: 'File GSTR-3B for November', source: 't1' }],
+    context: [{ id: 't1', from: 'team', body: 'GSTR-1 first, then will file GSTR-3B for November', at: T(11, '10:00') }],
+    evidence: { kind: 'message', from: 'team', body: 'GSTR-1 filed for November', at: T(11, '12:00') },
+    path: 'plain',
+    closes: [],
+  },
 ]
 
 // ---------------------------------------------------------------- duplicates (deterministic)
@@ -565,6 +684,11 @@ export async function simulateClose(c: ClosingCase, ai: Pick<FollowUpAI, 'delive
     for (const id of out.delivered_ids) if (shown.has(id)) closed.add(id)
   }
 
+  const afterPromise = (evidence: DeliveryEvidence): DeliveryEvidence => {
+    const chat = promiseContext(context, items.filter((it) => it.kind === 'promise').map((it) => ({ ...entry(c, it), item: it.item })), evidence.text)
+    return chat ? { ...evidence, from: 'team_sent', context: chat } : evidence
+  }
+
   if (ev.kind === 'file') {
     const kind = ev.from === 'team' ? 'promise' : 'document'
     const targets = items.filter((it) => it.kind === kind)
@@ -573,10 +697,10 @@ export async function simulateClose(c: ClosingCase, ai: Pick<FollowUpAI, 'delive
       const requestId = fileReplyRequest(context, targets.map((it) => entry(c, it)))
       if (requestId) evidence.context = confirmationContext(context, requestId)
     }
-    await ask(evidence, targets)
+    await ask(ev.from === 'team' ? afterPromise(evidence) : evidence, targets)
   } else if (ev.from === 'team') {
     const evidence: DeliveryEvidence = { kind: 'message', text: ev.body, at }
-    await ask(evidence, items.filter((it) => it.kind === 'promise'))
+    await ask(afterPromise(evidence), items.filter((it) => it.kind === 'promise'))
     if (isReceiptAck(ev.body)) {
       await ask({ ...evidence, from: 'team' }, items.filter((it) => it.kind === 'document' && mentionsItem(ev.body, it.item)))
     }

@@ -45,8 +45,9 @@ export function clientsWaitingOnUs(tickets: readonly (TurnFields & { clientId: s
 
 /**
  * SLA breached now: the stored flag is set and the client is still waiting on us. conversations.sla_breached is a
- * history flag: the ticket council sets it once the client has waited past the SLA, and nothing clears it when our team
- * replies (only an unpaid bill ticket gets it cleared).
+ * record of the latest wait: the ticket council sets it once the client has waited past the SLA. Our reply on the ticket
+ * leaves it set; it is cleared when the client's next message starts a new wait, when the team has answered the last
+ * client message in time elsewhere in the chat, and on an unpaid bill ticket.
  * Screens, counts and the agent show this "now" version; read the stored flag only for history (for example "SLA was
  * breached earlier" on a ticket our team has since answered).
  */

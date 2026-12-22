@@ -219,11 +219,23 @@ export function buildEtaPrompt(msg: ScanMessage, context: ScanMessage[], open: O
   ].join('\n')
 }
 
+/**
+ * Added to the prompt only for our own message or file after a promise (promiseContext), so these rules never change how
+ * client confirmations and files are read (in the system prompt they made a client's "Sent" close nothing).
+ */
+export const TEAM_SENT_NOTE = `The EVIDENCE is what our team sent after the promise in the CONTEXT:
+- A file with a generic or numeric name delivers that promise when the promise was to send one thing, the file type fits it (.jpg, .jpeg or .png for a QR code or screenshot; .zip, .tbk or .001 for a Tally backup; .pdf, .xls, .xlsx or .csv for a report, invoice or statement) and no message in the CONTEXT says the file is something else. "kindly make the payment" with an image delivers a promised payment QR code.
+- Words that say the promised work is finished ("GSTR-3B filed for November", "filled" as a typo of filed, "challan generated") deliver the promise to do that work, for the return or work the promise and the CONTEXT are about.
+- A file alone never proves work: promises to process, account for, file, check, clarify or explain need words that say it is done.
+- An image with no words delivers only a promised QR code, photo or screenshot. A promised list, report or computation needs a file or caption that clearly is that list, report or computation.
+- The period must match: "GSTR-1 for November is done" does not deliver a promise about the December return. A promise that names no period matches the return being worked on: "will proceed with filing", then "GSTR-3B filed for November", is delivered.
+- A file whose name or caption shows it is another thing ("Salary Computation" for a promised expenditure computation, a sales comparison for a promised rent ledger), a file for only one of several promised things, work still in progress, or a new promise delivers nothing else.`
+
 /** User prompt for a delivery check. Pure. */
 export function buildDeliveryPrompt(evidence: DeliveryEvidence, open: OpenItem[]): string {
   const kind = evidence.kind === 'file' ? 'file' : 'message'
-  const from = evidence.from === 'team' ? ' from="our team"' : evidence.from === 'client' ? ' from="client"' : ''
-  const what = kind === 'file' ? 'a file name and its caption' : evidence.from === 'team' ? 'a message from our team' : 'a message'
+  const from = evidence.from === 'team' ? ' from="our team"' : evidence.from === 'team_sent' ? ' from="our team, sent to the client"' : evidence.from === 'client' ? ' from="client"' : ''
+  const what = kind === 'file' ? 'a file name and its caption' : evidence.from === 'team' || evidence.from === 'team_sent' ? 'a message from our team' : 'a message'
   const context = evidence.context?.length
     ? ['CONTEXT (the chat the evidence replies to, oldest first):', renderContext(evidence.context), '']
     : []
@@ -232,6 +244,7 @@ export function buildDeliveryPrompt(evidence: DeliveryEvidence, open: OpenItem[]
     renderOpen(open),
     '',
     ...context,
+    ...(evidence.from === 'team_sent' ? [TEAM_SENT_NOTE, ''] : []),
     `EVIDENCE (${what}):`,
     `<evidence kind="${kind}"${from} at="${attr(evidence.at)}">${sanitiseBody(evidence.text ?? '')}</evidence>`,
   ].join('\n')

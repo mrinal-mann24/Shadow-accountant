@@ -1,6 +1,7 @@
 # Pilot changes, 3 Dec 2026: meeting notes, intern alerts, main groups, client follow-up
 
-Status: plan, waiting for approval. Nothing here is built yet. No schema change in any part.
+Status: part 2 approved and built on 22 Dec 2026 (live after merge and deploy). The other parts carry their own status in
+the code and later specs. No schema change in any part.
 
 ## 1. Granola meeting notes as client context
 
@@ -30,6 +31,9 @@ on, and the ticket shows "closed from meeting notes, 2 Dec".
 
 ## 2. Teams alerts: intern first, senior on escalation, no file cards
 
+**Built 22 Dec 2026.** Approved with "interns first, then SA", so a new ticket goes to the intern(s) only, not to the
+senior as well.
+
 **Today.** Every ticket card, reminder and follow-up chase goes to the Senior Accountant. Escalations after 2 business
 hours go to Admins. Interns get nothing (only the touches trial notes). Interns and seniors cannot press Close on a
 card; they are told to use Shadow. A files card goes out for client uploads. Clients: `council_enabled` main groups.
@@ -38,12 +42,13 @@ card; they are told to use Shadow. A files card goes out for client uploads. Cli
 
 | What | Goes to today | Goes to after the change |
 |---|---|---|
-| New ticket | Senior | Intern(s) of the client **and** the senior |
+| New ticket | Senior | Intern(s) of the client only |
 | Reminder: still pending from our side after 60 business minutes | Senior | Intern(s) only |
 | Escalation: still not closed after 120 business minutes | Admins | Senior |
 | Follow-up chase (our promise due, document not received) | Senior | Intern(s), then senior on escalation |
 | Files uploaded | Senior | **Nothing** (card removed) |
-| Client with no intern assigned | | Senior gets what the intern would get |
+| Client with no intern, or whose intern has not said hi to Shadow in Teams | | Senior gets what the intern would get (one card, not two, for a repeat ask) |
+| Senior not reachable in Teams | Admins | Admins, with the full buttons |
 
 - Interns and seniors can press **Close** and **Not a ticket** on their own cards (today only Admins can). Access is
   still checked against their own clients.
@@ -54,8 +59,9 @@ card; they are told to use Shadow. A files card goes out for client uploads. Cli
 **Files.** `lib/teams/routing.ts` (interns already added), `lib/teams/notify.ts`, `lib/followups/job.ts`,
 `lib/teams/bot.ts` (allow Close for intern and senior; setup text without "client files"), `lib/teams/cards.ts`.
 
-**Open question.** Should Admins still get anything automatically (for example a ticket still open at end of day)?
-Default in this plan: no, Admins use the dashboard.
+**Decided.** Admins get no automatic cards, except when a client has no senior who can be reached. They use the dashboard.
+Start, Reassign and Ping stay with Admins (Start would silence the escalation). Follow-up cards to the team keep only
+Open in Shadow.
 
 ## 3. Main groups (tracked for tickets, client score and escalation)
 

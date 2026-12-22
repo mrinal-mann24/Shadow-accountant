@@ -15,7 +15,7 @@ async function pruneChat(now: Date): Promise<void> {
 export const dynamic = 'force-dynamic'
 export const maxDuration = 60
 
-// Teams notifications (new tickets, reminders, escalations, new client files). Cron every 5 minutes.
+// Teams notifications (new tickets, reminders, escalations). Cron every 5 minutes.
 // Dry-run unless jobsWriteEnabled('teams-notify'): a dry run lists the cards it would send and sends nothing.
 async function handle(req: Request): Promise<Response> {
   try {

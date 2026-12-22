@@ -196,7 +196,7 @@ function voter(a: Vote | Error, b: Vote | Error): VoteFn & { calls: string[] } {
 const deps = (store: CouncilStore, vote: VoteFn, now: () => Date = () => NOW) => ({ store, vote, teamNumbers: TEAM, now })
 
 const deadLog: LogRow = { attempts: 3, max_attempts: 3, status: 'failed' }
-const sla = (id: string, last = '2026-11-16T08:00:00Z'): SlaCandidate => ({ id, client_id: 'c1', last_message_at: last })
+const sla = (id: string, last = '2026-11-16T08:00:00Z', sla_breached = false): SlaCandidate => ({ id, client_id: 'c1', last_message_at: last, sla_breached })
 
 describe('parseCouncilLimit', () => {
   it('defaults to 25 and clamps to 100', () => {
@@ -548,6 +548,33 @@ describe('runCouncilJob SLA', () => {
     expect((res.details as { sla: { answeredInTime: string[] } }).sla.answeredInTime).toEqual(['answered'])
   })
 
+  it('clears an old flag once the team has answered the last client message in time', async () => {
+    const init = {
+      messages: [],
+      sla: [sla('stale', '2026-11-16T08:00:00Z', true), sla('still-late', '2026-11-16T07:00:00Z', true)],
+      between: (_c: string, after: string) => (after === '2026-11-16T08:00:00Z' ? [{ direction: 'outgoing', sender_phone: null }] : []),
+    }
+    const { store, writes } = fakeStore(init)
+    const res = await runCouncilJob({ write: true, limit: 25 }, deps(store, vi.fn()))
+    expect(writes.updated).toEqual([['stale', { sla_breached: false, updated_at: NOW.toISOString() }]])
+    expect(writes.slaMarked).toEqual([]) // already flagged: not written again
+    expect((res.details as { sla: object }).sla).toMatchObject({ breached: [], cleared: ['stale'] })
+
+    const dry = fakeStore(init)
+    await runCouncilJob({ write: false, limit: 25 }, deps(dry.store, vi.fn()))
+    expect(dry.writes.updated).toEqual([])
+  })
+
+  it('a holding reply does not clear an old flag', async () => {
+    const { store, writes } = fakeStore({
+      messages: [],
+      sla: [sla('held', '2026-11-16T08:00:00Z', true)],
+      between: () => [{ direction: 'outgoing', sender_phone: null, body: 'Will check and revert' }],
+    })
+    await runCouncilJob({ write: true, limit: 25 }, deps(store, vi.fn()))
+    expect(writes.updated).toEqual([])
+  })
+
   it('looks for a reply only within sla_minutes after the last client message', async () => {
     const calls: [string, string][] = []
     const { store } = fakeStore({
@@ -713,6 +740,34 @@ describe('payment bill tickets (specs/payment-bill-tickets.md)', () => {
 
 describe('whose turn after a message (specs/ticket-reply-state.md)', () => {
   const TEAM_PHONE = '+91 98765 43210'
+
+  it('a client message after our reply starts a new wait: the old SLA flag is cleared', async () => {
+    for (const prev of ['outgoing', 'incoming'] as const) {
+      const { store, writes } = fakeStore({
+        messages: [msg('m1', '2026-11-16T09:00:00Z', 'Please also send the October invoice register')],
+        conversations: [conv('conv-1', { last_message_direction: prev })],
+      })
+      const v = voter(vote('continue', 'conv-1'), vote('continue', 'conv-1'))
+      await runCouncilJob({ write: true, limit: 25 }, deps(store, v))
+      const patch = writes.updated[0][1]
+      if (prev === 'outgoing') expect(patch).toMatchObject({ last_message_direction: 'incoming', sla_breached: false })
+      else expect(patch).not.toHaveProperty('sla_breached') // a chase in the same wait keeps the breach
+    }
+  })
+
+  it('a chase after only a holding reply keeps the breach; a reopened ticket starts afresh', async () => {
+    const team = msg('t1', '2026-11-16T08:30:00Z', 'Will check and revert', { direction: 'outgoing', sender_phone: TEAM_PHONE, conversation_id: 'conv-1' })
+    const chase = () => msg('m1', '2026-11-16T09:00:00Z', 'Please share the October invoice register today')
+    const held = fakeStore({ messages: [team, chase()], conversations: [conv('conv-1', { last_message_direction: 'incoming' })] })
+    await runCouncilJob({ write: true, limit: 25 }, deps(held.store, voter(vote('continue', 'conv-1'), vote('continue', 'conv-1'))))
+    expect(held.writes.updated.map(([, p]) => p.last_message_direction)).toEqual(['outgoing', 'incoming'])
+    expect(held.writes.updated[1][1]).not.toHaveProperty('sla_breached')
+
+    const closed = conv('conv-1', { status: 'closed', closed_at: '2026-11-15T09:00:00Z', last_message_direction: 'incoming' })
+    const again = fakeStore({ messages: [chase()], conversations: [closed] })
+    await runCouncilJob({ write: true, limit: 25 }, deps(again.store, voter(vote('reopen', 'conv-1'), vote('reopen', 'conv-1'))))
+    expect(again.writes.updated[0][1]).toMatchObject({ status: 'open', sla_breached: false })
+  })
 
   it('a client ack on a ticket waiting on the client adds to it but keeps the direction', async () => {
     const { store, writes, convs } = fakeStore({

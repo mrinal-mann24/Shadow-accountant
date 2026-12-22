@@ -5,7 +5,7 @@ import { businessMinutesBetween } from '@/lib/metrics/business-time'
 import { effectiveDirection, getTeamNumbers } from '@/lib/team'
 import { isClientFile } from '@/lib/data/documents'
 import { followUpCard } from '@/lib/teams/cards'
-import { appUserByEmail } from '@/lib/teams/identity'
+import { appUserForCards } from '@/lib/teams/identity'
 import { sendToTargets } from '@/lib/teams/notify'
 import { loadRoutes } from '@/lib/teams/routing'
 import { defaultConnector } from '@/lib/teams/connector'
@@ -19,7 +19,7 @@ import { nudgesMode } from '@/lib/touches/reminder-check'
 import type { DeliveryTarget, NotificationKind, ResolveUser, TeamsConnector, TeamsStore } from '@/lib/teams/types'
 import { defaultDocumentDue, isBusinessDay, istDate, resolveDue } from './dates'
 import { createFollowUpAI } from './extract'
-import { CONFIRM_RESOLVED_BY, confirmationContext, fileReplyRequest, planConfirmation, type CloseEntry } from './confirm'
+import { CONFIRM_RESOLVED_BY, confirmationContext, fileReplyRequest, planConfirmation, promiseContext, type CloseEntry } from './confirm'
 import { sameItem } from './dedupe'
 import {
   isAckOnly,
@@ -102,7 +102,7 @@ export type FollowUpsDeps = {
   teamsStore?: TeamsStore
   /** null means the bot env is not set. */
   connector?: TeamsConnector | null
-  /** Role lookup for the stored Teams 1:1 chats (default: lib/teams/identity appUserByEmail). */
+  /** Role lookup for the stored Teams 1:1 chats (default: lib/teams/identity appUserForCards). */
   resolveUser?: ResolveUser
   views?: (ids: string[]) => Promise<FollowUpView[]>
   siteUrl?: string
@@ -530,7 +530,7 @@ async function scanMessage(ctx: ScanCtx, m: NewMessage): Promise<void> {
 
       const promises = openOf(ctx, 'promise', atMs)
       if (promises.length) {
-        const check = await ctx.ai.delivered(evidence, promises.map((e) => e.item))
+        const check = await ctx.ai.delivered(await sentAfterPromise(ctx, evidence, promises), promises.map((e) => e.item))
         await resolveDone(ctx, check.delivered_ids, promises, by)
       }
 
@@ -626,8 +626,9 @@ async function scanUpload(ctx: ScanCtx, u: NewUpload): Promise<void> {
   const teamFile = !isClientFile({ sender_phone: u.sender_phone }, ctx.team)
   const targets = openOf(ctx, teamFile ? 'promise' : 'document', ms(u.uploaded_at))
   if (!targets.length) return
-  const evidence: DeliveryEvidence = { kind: 'file', text: u.file_name, at: u.uploaded_at }
-  if (!teamFile) {
+  let evidence: DeliveryEvidence = { kind: 'file', text: u.file_name, at: u.uploaded_at }
+  if (teamFile) evidence = await sentAfterPromise(ctx, evidence, targets)
+  else {
     // A client file right after our request ("can you share the Tally backup?" then "1234 (2).zip") is read with that
     // request, so a generic name can still deliver it (specs/followups-closing.md).
     const context = await ctx.store.contextBefore(ctx.clientId, u.uploaded_at, CLIENT_CONTEXT)
@@ -636,6 +637,12 @@ async function scanUpload(ctx: ScanCtx, u: NewUpload): Promise<void> {
   }
   const check = await ctx.ai.delivered(evidence, targets.map((e) => e.item))
   await resolveDone(ctx, check.delivered_ids, targets, { at: u.uploaded_at, resolved_upload_id: u.upload_id })
+}
+
+/** Our message or file with the chat from the promise on, when an open promise was made just before it (promiseContext). */
+async function sentAfterPromise(ctx: ScanCtx, evidence: DeliveryEvidence, promises: OpenEntry[]): Promise<DeliveryEvidence> {
+  const context = promiseContext(await ctx.store.contextBefore(ctx.clientId, evidence.at, CLIENT_CONTEXT), promises.map((e) => ({ ...closeEntry(e), item: e.item.item })), evidence.text)
+  return context ? { ...evidence, from: 'team_sent', context } : evidence
 }
 
 function closeEntry(e: OpenEntry): CloseEntry {
@@ -674,7 +681,7 @@ async function closeOnConfirmation(
 
 type Candidate = FollowUpRow & { source_at: string }
 
-type PlannedCard = { kind: 'reminder' | 'escalation'; what: FollowUpCardOutcome['what']; ref: string; route: 'accountant' | 'escalations' }
+type PlannedCard = { kind: 'reminder' | 'escalation'; what: FollowUpCardOutcome['what']; ref: string; route: 'first' | 'senior' }
 
 /** One follow-up's cards; `mark` is recorded once every card is out (or was already sent by another run). */
 type Task = { row: Candidate; cards: PlannedCard[]; mark: 'reminded' | 'escalated' }
@@ -690,10 +697,10 @@ function planTask(row: Candidate, status: FollowUpRow['status'], nowMs: number, 
   if (row.kind === 'promise') {
     if (status === 'missed') {
       if (row.escalated_at) return null
-      return { row, mark: 'escalated', cards: [{ kind: 'escalation', what: 'missed', ref: followUpRef(row.id, 'missed', cycle), route: 'escalations' }] }
+      return { row, mark: 'escalated', cards: [{ kind: 'escalation', what: 'missed', ref: followUpRef(row.id, 'missed', cycle), route: 'senior' }] }
     }
     if (status === 'open' && row.due_at && ms(row.due_at) >= nowMs && istDate(row.due_at) === today && row.reminder_count === 0) {
-      return { row, mark: 'reminded', cards: [{ kind: 'reminder', what: 'due', ref: followUpRef(row.id, 'due', cycle), route: 'accountant' }] }
+      return { row, mark: 'reminded', cards: [{ kind: 'reminder', what: 'due', ref: followUpRef(row.id, 'due', cycle), route: 'first' }] }
     }
     return null
   }
@@ -704,21 +711,21 @@ function planTask(row: Candidate, status: FollowUpRow['status'], nowMs: number, 
     if (!rested) return null
     if (row.reminder_count >= MAX_CHASES) {
       if (row.escalated_at) return null
-      return { row, mark: 'escalated', cards: [{ kind: 'escalation', what: 'missed', ref: followUpRef(row.id, 'missed', cycle), route: 'escalations' }] }
+      return { row, mark: 'escalated', cards: [{ kind: 'escalation', what: 'missed', ref: followUpRef(row.id, 'missed', cycle), route: 'senior' }] }
     }
     // k is 1-based: the card shows "reminder k".
     const ref = followUpRef(row.id, 'chase', cycle * 10 + row.reminder_count + 1)
-    return { row, mark: 'reminded', cards: [{ kind: 'reminder', what: 'chase', ref, route: 'accountant' }] }
+    return { row, mark: 'reminded', cards: [{ kind: 'reminder', what: 'chase', ref, route: 'first' }] }
   }
-  // repeat_ask: escalation and the accountant's reminder together.
+  // repeat_ask: the senior's escalation and the interns' reminder together (one card when nobody but the senior is reached).
   if (status !== 'open' || row.escalated_at) return null
   const ref = followUpRef(row.id, 'repeat')
   return {
     row,
     mark: 'escalated',
     cards: [
-      { kind: 'escalation', what: 'repeat', ref, route: 'escalations' },
-      { kind: 'reminder', what: 'repeat', ref, route: 'accountant' },
+      { kind: 'escalation', what: 'repeat', ref, route: 'senior' },
+      { kind: 'reminder', what: 'repeat', ref, route: 'first' },
     ],
   }
 }
@@ -816,7 +823,7 @@ async function runAlerts(
   if (!tasks.length) return { alerts: { ...summary, cards: [] } }
 
   const teamsStore = deps.teamsStore ?? supabaseTeamsStore()
-  const routes = await loadRoutes({ store: teamsStore, resolveUser: deps.resolveUser ?? appUserByEmail })
+  const routes = await loadRoutes({ store: teamsStore, resolveUser: deps.resolveUser ?? appUserForCards })
   for (const s of routes.skipped) notes.push(`Teams 1:1 chat skipped: ${s}`)
   if (!routes.any) {
     notes.push(NO_CHANNELS_NOTE)
@@ -831,22 +838,22 @@ async function runAlerts(
   const views = new Map((await (deps.views ?? followUpViews)(tasks.map((t) => t.row.id))).map((v) => [v.id, v]))
   const site = deps.siteUrl ?? defaultSiteUrl()
 
-  // Routing: the accountant's own 1:1 chat (or linked channel), else the escalation chats with one error line per
-  // accountant who has not opened Shadow yet.
+  // Routing, as in teams-notify: interns first, the senior accountant for what was missed, else the escalation chats
+  // with one error line per accountant who has not opened Shadow yet.
   const unlinked = new Map<string, { name: string; count: number }>()
   const unroutable: string[] = []
-  const route = (p: PlannedCard, v: FollowUpView): DeliveryTarget[] | 'held' => {
-    if (p.route === 'accountant') {
-      const own = routes.accountant(v.vaId)
-      if (own) return [own]
-      // A role lookup failed: the missing route may be this accountant's own chat. Wait for the next run (no claim).
-      if (v.vaId && routes.lookupFailed) return 'held'
-      const key = v.vaId ?? `(no accountant) ${v.clientName}`
-      const entry = unlinked.get(key) ?? { name: v.vaId ? `${v.vaName ?? v.vaId} (${v.vaId})` : `no accountant for ${v.clientName}`, count: 0 }
-      entry.count++
-      unlinked.set(key, entry)
-    }
-    return routes.escalations()
+  const route = (p: PlannedCard, v: FollowUpView): { targets: DeliveryTarget[]; team: boolean } | 'held' => {
+    const senior = routes.accountant(v.vaId)
+    const own = p.route === 'first' ? routes.firstLine(v.clientId, v.vaId) : senior ? [senior] : []
+    if (p.route === 'first' && routes.internsUnknown(v.clientId)) return 'held' // may be an intern's card: not to the senior yet
+    if (own.length) return { targets: own, team: true }
+    // A role lookup failed: the missing route may be this accountant's own chat. Wait for the next run (no claim).
+    if (v.vaId && routes.lookupFailed) return 'held'
+    const key = v.vaId ?? `(no accountant) ${v.clientName}`
+    const entry = unlinked.get(key) ?? { name: v.vaId ? `${v.vaName ?? v.vaId} (${v.vaId})` : `no accountant for ${v.clientName}`, count: 0 }
+    entry.count++
+    unlinked.set(key, entry)
+    return { targets: routes.escalations(), team: false }
   }
 
   const cards: FollowUpCardOutcome[] = []
@@ -860,13 +867,16 @@ async function runAlerts(
       continue
     }
     let complete = true
-    for (const p of t.cards) {
-      const targets = route(p, v)
-      if (targets === 'held') {
+    // With no intern in Teams both cards of a repeat ask would reach the same person: the escalation alone is enough.
+    const cardsToSend = routes.interns(v.clientId).length || routes.internsUnknown(v.clientId) ? t.cards : t.cards.filter((c) => t.cards.length === 1 || c.route === 'senior')
+    for (const p of cardsToSend) {
+      const to = route(p, v)
+      if (to === 'held') {
         // Not marked reminded / escalated, so the next run tries again.
         complete = false
         continue
       }
+      const { targets, team } = to
       if (!targets.length) {
         unroutable.push(`${p.kind} ${p.ref} (${v.clientName})`)
         complete = false
@@ -906,14 +916,14 @@ async function runAlerts(
           label: v.clientName,
           targets,
           // kind must equal the teams_notifications kind claimed (the card buttons record clicks on that row).
-          // To the accountant's own chat or channel: Open in Shadow only. Escalations to the Admins keep the buttons.
+          // To the client's own team: Open in Shadow only. A fallback to the Admins keeps the buttons.
           card: () =>
             followUpCard(v, {
               siteUrl: site,
               what: p.what,
               ref: p.ref,
               kind: p.kind,
-              readOnly: p.route === 'accountant' && !!routes.accountant(v.vaId),
+              readOnly: team,
             }),
         },
         teamsStore,

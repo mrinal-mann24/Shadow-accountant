@@ -130,6 +130,17 @@ describe('listDueFollowUps', () => {
     expect((await listDueFollowUps(asha, { now: NOW, since: since16 })).map((v) => v.id)).toEqual(['a-late'])
   })
 
+  it('before gives what since leaves out: every due item is in exactly one of the two', async () => {
+    const all = (await listDueFollowUps(asha, { now: NOW })).map((v) => v.id)
+    for (const day of ['2026-11-13', '2026-11-16']) {
+      const at = new Date(`${day}T00:00:00+05:30`)
+      const older = (await listDueFollowUps(asha, { now: NOW, before: at })).map((v) => v.id)
+      const recent = (await listDueFollowUps(asha, { now: NOW, since: at })).map((v) => v.id)
+      expect([...older, ...recent].sort()).toEqual([...all].sort())
+    }
+    expect((await listDueFollowUps(asha, { now: NOW, before: new Date('2026-11-16T00:00:00+05:30') })).map((v) => v.id)).toContain('a-rep')
+  })
+
   it('since keeps a repeat ask raised before it when it is due inside the window', async () => {
     fake.tables.follow_ups.push(
       fu('a-rep-due', { kind: 'repeat_ask', created_at: '2026-11-10T06:00:00.000Z', due_at: '2026-11-17T13:30:00.000Z' }),

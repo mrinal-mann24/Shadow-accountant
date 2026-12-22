@@ -43,7 +43,7 @@ export type StoredVerdict = { final_decision: string; final_conv_id: string | nu
 /** Current state of one ticket, read before re-applying a stored decision. */
 export type TicketState = StoredConversation & { status: string }
 
-export type SlaCandidate = { id: string; client_id: string; last_message_at: string }
+export type SlaCandidate = { id: string; client_id: string; last_message_at: string; sla_breached: boolean }
 
 /** An open ticket opened by a Payment Automation bill (specs/payment-bill-tickets.md). */
 export type BillTicket = {
@@ -86,7 +86,7 @@ export interface CouncilStore {
   updateConversation(id: string, patch: Update<'conversations'>): Promise<void>
   markMessage(messageId: string, conversationId: string | null, processedAt: string): Promise<void>
   upsertLog(row: Insert<'message_processing_log'>): Promise<void>
-  /** Open, not yet breached, last message incoming and older than `before`. */
+  /** Open tickets waiting on us since before `before`, flagged or not (a flagged one may have been answered since). */
   slaCandidates(clientIds: string[], before: string): Promise<SlaCandidate[]>
   /** The client's messages with after < message_timestamp <= until (any processing state), up to 200. */
   messagesBetween(clientId: string, after: string, until: string): Promise<DirectionFields[]>
@@ -265,12 +265,12 @@ export function supabaseCouncilStore(db: SupabaseClient<Database>): CouncilStore
       if (!clientIds.length) return []
       const { data, error } = await db
         .from('conversations')
-        .select('id, client_id, last_message_at')
+        .select('id, client_id, last_message_at, sla_breached')
         .in('client_id', clientIds)
         .eq('status', 'open')
-        .eq('sla_breached', false)
         .eq('last_message_direction', 'incoming')
         .lt('last_message_at', before)
+        .order('sla_breached') // not flagged yet first, so the cap never hides a new breach
         .order('id')
         .limit(1000)
       fail('sla candidates', error)

@@ -16,17 +16,6 @@ import type { TicketForCard } from './types'
 /** council_enabled and not Inactive. */
 export type PilotClient = { clientId: string; clientName: string; vaId: string | null }
 
-export type UploadForNotify = {
-  uploadId: string
-  clientId: string
-  clientName: string
-  fileName: string | null
-  uploadedAt: string
-  senderPhone: string | null
-  /** Text the sender typed under the file on WhatsApp (raw; the card masks it). Null when there was none. */
-  caption: string | null
-}
-
 /**
  * warn is called with one line when a query returns exactly MAX_ROWS rows: rows are read oldest first, so the
  * newest may be missing. The job lists these lines in details.warnings (not errors, so the cron stays 200).
@@ -42,8 +31,6 @@ export interface NotifyReads {
    * last_message_at >= lastMessageSince.
    */
   waitingTickets(clients: PilotClient[], o: { lastMessageSince: string } & ReadWarn): Promise<TicketForCard[]>
-  /** uploaded_at >= uploadedSince, oldest first. */
-  newUploads(clientIds: string[], o: { uploadedSince: string } & ReadWarn): Promise<UploadForNotify[]>
   /**
    * Ids of the tickets our team has already answered: a team message in the client's group after the ticket's last
    * client message that the council linked to this ticket, or that the council has not read yet (it runs every 15
@@ -298,28 +285,5 @@ export function supabaseNotifyReads(db: SupabaseClient<Database>): NotifyReads {
       })
     },
 
-    async newUploads(clientIds, o) {
-      if (!clientIds.length) return []
-      const { data, error } = await db
-        .from('document_uploads')
-        .select('upload_id, client_id, client_name, file_name, uploaded_at, sender_phone, caption')
-        .in('client_id', clientIds)
-        .gte('uploaded_at', o.uploadedSince)
-        .order('uploaded_at', { ascending: true })
-        .limit(MAX_ROWS)
-      fail('new uploads', error)
-      warnIfCapped('new uploads', data, o)
-      return (data ?? [])
-        .filter((u) => u.client_id !== null && u.uploaded_at !== null)
-        .map((u) => ({
-          uploadId: u.upload_id,
-          clientId: u.client_id!,
-          clientName: u.client_name,
-          fileName: u.file_name,
-          uploadedAt: u.uploaded_at!,
-          senderPhone: u.sender_phone,
-          caption: u.caption ?? null,
-        }))
-    },
   }
 }

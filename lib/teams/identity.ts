@@ -24,6 +24,8 @@ export type IdentityDeps = {
   loadInterns?: () => Promise<InternRecord[]>
   /** An intern's clients plus their sub-groups. Missing: the listed clients only. */
   expandClients?: (clientIds: readonly string[]) => Promise<string[]>
+  /** Throw when the intern reads fail, instead of treating the person as no intern. For the card jobs: they wait and retry. */
+  strictInterns?: boolean
 }
 
 export const defaultIdentityDeps: IdentityDeps = {
@@ -69,6 +71,7 @@ async function internClients(deps: IdentityDeps, ids: string[]): Promise<string[
   try {
     return await deps.expandClients(ids)
   } catch (e) {
+    if (deps.strictInterns) throw e
     console.error('appUserByEmail: intern clients:', e instanceof Error ? e.message : e)
     return []
   }
@@ -84,6 +87,7 @@ export async function appUserByEmailWith(deps: IdentityDeps, rawEmail: string): 
     // A failed intern read must not take the bot down for seniors and admins: no interns this time instead.
     deps.loadInterns
       ? deps.loadInterns().catch((e: unknown) => {
+          if (deps.strictInterns) throw e
           console.error('appUserByEmail: interns:', e instanceof Error ? e.message : e)
           return [] as InternRecord[]
         })
@@ -141,7 +145,15 @@ export function appUserByEmail(email: string): Promise<AppUser | null> {
   return defaultResolver.resolve(email)
 }
 
-/** Clears the appUserByEmail cache (tests). */
+const jobResolver = cachedResolver((email) => appUserByEmailWith({ ...defaultIdentityDeps, strictInterns: true }, email))
+
+/** appUserByEmail for the card jobs: a failed intern read throws, so an intern's card waits instead of going elsewhere. */
+export function appUserForCards(email: string): Promise<AppUser | null> {
+  return jobResolver.resolve(email)
+}
+
+/** Clears the resolver caches (tests). */
 export function resetIdentityCache(): void {
   defaultResolver.reset()
+  jobResolver.reset()
 }

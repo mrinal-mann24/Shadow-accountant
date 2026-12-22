@@ -182,14 +182,6 @@ function fakeTeams(now: () => Date) {
   return { store, connector, rows, sent, updated }
 }
 
-/** The data of a button on a sent follow-up card, by title. */
-function button(card: AdaptiveCard, title: string): FollowUpCardData {
-  const a = (card.actions as { type: string; title: string; verb?: string; data?: FollowUpCardData }[]).find((x) => x.title === title)
-  expect(a?.type).toBe('Action.Execute')
-  expect(a?.verb).toBe('followup')
-  return a!.data!
-}
-
 // ---------------------------------------------------------------- the world
 
 function world(script: Script) {
@@ -297,13 +289,12 @@ function world(script: Script) {
     },
     /** The cards sent, as [IST time, channel, ref]. */
     cards: () => teams.sent.map((s) => [new Date(Date.parse(s.at) + 330 * 60_000).toISOString().slice(0, 16), s.channel, s.ref ?? '(no ref)']),
-    /** Cards to the accountant's own channel are Open in Shadow only; escalations to the Admins keep the buttons. */
-    expectButtonsOnlyOnEscalations() {
+    /** Cards to the client's own team are Open in Shadow only. */
+    expectNoButtons() {
       expect(teams.sent.length).toBeGreaterThan(0)
       for (const s of teams.sent) {
         const types = (s.card.actions as { type: string }[]).map((a) => a.type)
-        if (s.channel === 'ch-esc') expect(types, `${s.ref} to ${s.channel}`).toContain('Action.Execute')
-        else expect(types, `${s.ref} to ${s.channel}`).toEqual(['Action.OpenUrl'])
+        expect(types, `${s.ref} to ${s.channel}`).toEqual(['Action.OpenUrl'])
       }
     },
   }
@@ -419,7 +410,7 @@ describe('a) promise: due reminder, then delivered', () => {
     await w.cron('2026-11-19T00:05:00', '2026-11-19T15:50:00')
     expect(w.cards()).toEqual([['2026-11-19T10:05', 'ch-va1', dueRef(p)]])
     expect(w.teams.sent[0].text).toContain('Promise due today: Acme Traders')
-    w.expectButtonsOnlyOnEscalations() // the due card to Asha's channel: Open in Shadow only
+    w.expectNoButtons()
     expect([...w.teams.rows.keys()]).toEqual([`reminder:${dueRef(p)}`])
     expect(w.row(/MIS/)).toMatchObject({ status: 'open', reminder_count: 1, last_reminded_at: ist('2026-11-19T10:05:00') })
 
@@ -482,13 +473,13 @@ describe('b) document requests: chase, chase, chase, escalate', () => {
       ['2026-11-24T10:05', 'ch-va1', chaseRef(cc, 2)], // Tuesday, 18 business hours later
       ['2026-11-26T10:05', 'ch-va1', chaseRef(cc, 3)], // Thursday
     ])
-    expect(w.cards()[3][1]).toBe('ch-esc')
+    expect(w.cards()[3][1]).toBe('ch-va1')
     expect(w.teams.sent[0].text).toContain('Chase document: Acme Traders')
     expect(w.teams.sent[0].text).toContain('reminder 1')
     expect(w.teams.sent[2].text).toContain('reminder 3')
     expect(w.teams.sent[3].text).toContain('Document still not received: Acme Traders')
     expect(w.teams.sent.every((s) => !s.text.includes('Bank statement'))).toBe(true)
-    w.expectButtonsOnlyOnEscalations() // chases to Asha: Open in Shadow only; the escalation keeps its buttons
+    w.expectNoButtons()
     expect(w.row(/^CC/)).toMatchObject({ status: 'open', reminder_count: 3 })
     expect(w.row(/^CC/).escalated_at).not.toBeNull()
     expect([...w.teams.rows.keys()].sort()).toEqual(
@@ -534,19 +525,18 @@ describe('c) repeat ask', () => {
     expect(r).toMatchObject({ kind: 'repeat_ask', item: 'GST filing status', source_message_id: 'm-c2', due_at: null, status: 'open' })
     const ref = followUpRef(r.id, 'repeat', 0)
     expect(w.cards()).toEqual([
-      ['2026-11-18T14:05', 'ch-esc', ref],
-      ['2026-11-18T14:05', 'ch-va1', ref],
+      ['2026-11-18T14:05', 'ch-va1', ref], // no intern in Teams: one card to the senior, not two
     ])
     expect(w.teams.sent[0].text).toContain('Client asked again: Acme Traders')
-    w.expectButtonsOnlyOnEscalations() // Answered / Not a repeat on the escalation only
-    expect([...w.teams.rows.keys()]).toEqual([`escalation:${ref}`, `reminder:${ref}`])
+    w.expectNoButtons()
+    expect([...w.teams.rows.keys()]).toEqual([`escalation:${ref}`])
     expect(w.row(/GST/).escalated_at).toBe(ist('2026-11-18T14:05:00'))
 
     await w.cron('2026-11-18T14:20:00', '2026-11-18T14:20:00')
-    expect(w.teams.sent).toHaveLength(2) // escalated once, never again while it waits
+    expect(w.teams.sent).toHaveLength(1) // escalated once, never again while it waits
     await w.cron('2026-11-18T14:35:00', '2026-11-20T19:50:00')
     expect(w.row(/GST/)).toMatchObject({ status: 'done', resolved_by: 'ai', resolved_message_id: 'm-c3' })
-    expect(w.teams.sent).toHaveLength(2)
+    expect(w.teams.sent).toHaveLength(1)
     // The answer needed no delivery check (no promise was open); the team call is the prefilter pass on "GSTR".
     expect(w.model.calls).toEqual([
       { schema: 'client', text: 'When will the GST be filed?' },
@@ -620,7 +610,7 @@ describe('e) business hours', () => {
     // No "due" reminder ever (19:05 Saturday and all of Sunday are outside 10:00 to 19:00 Mon to Sat).
     expect(w.teams.sent.filter((s) => (s.ref ?? '').includes(':due:'))).toEqual([])
     // The status turns missed at Saturday 19:05; the escalation waits for business hours (Monday 10:05).
-    expect(w.cards()).toEqual([['2026-11-23T10:05', 'ch-esc', missedRef(p)]])
+    expect(w.cards()).toEqual([['2026-11-23T10:05', 'ch-va1', missedRef(p)]])
     expect(w.teams.sent[0].text).toContain('Promise missed: Acme Traders')
     // Nothing on Saturday night or Sunday.
     expect(w.teams.sent.filter((s) => s.at < ist('2026-11-23T10:00:00'))).toEqual([])
@@ -636,14 +626,14 @@ describe('e) business hours', () => {
     const p = w.row(/ledger/)
     expect(p.due_at).toBe(ist('2026-11-23T19:00:00'))
     expect(w.cards()).toEqual([['2026-11-23T10:05', 'ch-va1', dueRef(p)]])
-    w.expectButtonsOnlyOnEscalations()
+    w.expectNoButtons()
   })
 })
 
 // ---------------------------------------------------------------- f) button path
 
 describe('f) card buttons', () => {
-  it('chase cards to the accountant have no buttons; on the escalation card accountants are sent to Shadow, the admin Done closes it, nothing more is sent', async () => {
+  it('follow-up cards to the team have no buttons; on an older card accountants are sent to Shadow, the admin Done closes it, nothing more is sent', async () => {
     const w = await documentScenario()
     await w.cron('2026-11-18T15:05:00', '2026-11-28T10:05:00') // through the escalation (Saturday 28 Nov 10:05)
     const cc = w.row(/^CC/)
@@ -651,11 +641,11 @@ describe('f) card buttons', () => {
       ['2026-11-21T10:05', 'ch-va1', chaseRef(cc, 1)],
       ['2026-11-24T10:05', 'ch-va1', chaseRef(cc, 2)],
       ['2026-11-26T10:05', 'ch-va1', chaseRef(cc, 3)],
-      ['2026-11-28T10:05', 'ch-esc', missedRef(cc)],
+      ['2026-11-28T10:05', 'ch-va1', missedRef(cc)],
     ])
-    w.expectButtonsOnlyOnEscalations()
-    const done = button(w.teams.sent[3].card, 'Done')
-    expect(done).toEqual({ action: 'done', followUpId: cc.id, kind: 'escalation', ref: missedRef(cc) })
+    w.expectNoButtons()
+    // The button data of an escalation card sent before 22 Dec 2026, when those went to the Admins with buttons.
+    const done: FollowUpCardData = { action: 'done', followUpId: cc.id, kind: 'escalation', ref: missedRef(cc) }
 
     w.clock.now = new Date(ist('2026-11-28T11:00:00'))
     // lib/data directly: Ravi (another accountant) is forbidden and nothing changes.
@@ -681,7 +671,7 @@ describe('f) card buttons', () => {
     expect(JSON.stringify(body.value)).not.toContain('Action.Execute')
     expect(w.row(/^CC/)).toMatchObject({ status: 'done', resolved_by: admin.email, resolved_at: ist('2026-11-28T11:00:00') })
     await bot.runDeferred()
-    expect(w.teams.updated.map((u) => [u.channel, u.activityId])).toEqual([['ch-esc', 'act-4']])
+    expect(w.teams.updated.map((u) => [u.channel, u.activityId])).toEqual([['ch-va1', 'act-4']])
 
     // A second click (another viewer) is told it is closed; the job never chases or escalates it again.
     const again = await handleActivity(invoke('29:admin', done, 'click-5'), bot.deps)

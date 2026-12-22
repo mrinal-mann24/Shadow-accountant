@@ -36,7 +36,6 @@ const VERSION = '1.5'
 const VERB = 'ticket'
 export const MAX_TITLE = 120
 export const MAX_SUMMARY = 600
-export const MAX_FILES = 10
 
 const HANDLED_LABELS: Record<NotificationAction, string> = {
   started: 'Started',
@@ -185,20 +184,19 @@ function ticketBody(t: TicketForCard, headingText: string, extraFacts: [string, 
 
 // ---------------------------------------------------------------- cards
 
-// readOnly: the card goes to a Senior Accountant (their 1:1 chat or their channel). They update tickets and follow-ups
-// in Shadow, not from Teams, so their cards carry only the Open in Shadow link. Admins keep the buttons.
+// team: the ticket card goes to the client's interns or senior accountant. They can close it (or say it is not a ticket)
+// from Teams; Start, Reassign and Ping stay with the Admins. Follow-up cards to them are readOnly: Open in Shadow only.
 
 /**
- * New ticket card, posted to the accountant's channel. Once handled it is headed "Ticket:", since it also replaces the
+ * New ticket card, for the client's interns (or the senior accountant). Once handled it is headed "Ticket:", since it also replaces the
  * 1:1 Close card (closeTicketCard) after its click.
  */
-export function ticketCard(t: TicketForCard, o: { siteUrl: string; handled?: CardHandled; readOnly?: boolean }): AdaptiveCard {
+export function ticketCard(t: TicketForCard, o: { siteUrl: string; handled?: CardHandled; team?: boolean }): AdaptiveCard {
   const body = ticketBody(t, `${o.handled ? 'Ticket' : 'New ticket'}: ${safe(t.clientName, 120)}`)
   const open = openUrl('Open in Shadow', ticketUrl(o.siteUrl, t.clientId, t.id))
   if (o.handled) return card([...body, ...handledBlocks(o.handled)], [open])
-  if (o.readOnly) return card(body, [open])
   return card(body, [
-    execute('Start', 'start', t, 'ticket', t.id, { style: 'positive' }),
+    ...(o.team ? [] : [execute('Start', 'start', t, 'ticket', t.id, { style: 'positive' })]),
     execute('Close', 'close', t, 'ticket', t.id),
     execute('Not a ticket', 'not_ticket', t, 'ticket', t.id),
     open,
@@ -207,15 +205,10 @@ export function ticketCard(t: TicketForCard, o: { siteUrl: string; handled?: Car
 
 /**
  * Sent in the 1:1 chat when someone types that a ticket should be closed: the ticket, a Close button and a link.
- * The click is the ordinary ticket Close (same checks, and the ticket card in the accountant channel is updated too).
+ * The click is the ordinary ticket Close (same checks, and the first copy of the ticket card is updated too).
  */
-export function closeTicketCard(t: TicketForCard, o: { siteUrl: string; readOnly?: boolean }): AdaptiveCard {
+export function closeTicketCard(t: TicketForCard, o: { siteUrl: string }): AdaptiveCard {
   const open = openUrl('Open in Shadow', ticketUrl(o.siteUrl, t.clientId, t.id))
-  if (o.readOnly) {
-    const body = ticketBody(t, `Close in Shadow: ${safe(t.clientName, 120)}`)
-    body.push(text('Open the ticket in Shadow and close it there.', { isSubtle: true }))
-    return card(body, [open])
-  }
   const body = ticketBody(t, `Close this ticket? ${safe(t.clientName, 120)}`)
   body.push(text('Nothing changes until you press Close.', { isSubtle: true }))
   return card(body, [execute('Close', 'close', t, 'ticket', t.id, { style: 'positive' }), open])
@@ -224,7 +217,7 @@ export function closeTicketCard(t: TicketForCard, o: { siteUrl: string; readOnly
 /** Reminder when the client has been waiting for a reply (business hours). */
 export function reminderCard(
   t: TicketForCard,
-  o: { siteUrl: string; waitingMinutes: number; ref: string; handled?: CardHandled; readOnly?: boolean },
+  o: { siteUrl: string; waitingMinutes: number; ref: string; handled?: CardHandled; team?: boolean },
 ): AdaptiveCard {
   const body = ticketBody(t, `Client waiting ${formatWaiting(o.waitingMinutes)} (business hours)`, [
     ['Client', safe(t.clientName, 120)],
@@ -232,15 +225,14 @@ export function reminderCard(
   ])
   const open = openUrl('Open in Shadow', ticketUrl(o.siteUrl, t.clientId, t.id))
   if (o.handled) return card([...body, ...handledBlocks(o.handled)], [open])
-  if (o.readOnly) return card(body, [open])
   return card(body, [
-    execute('Start', 'start', t, 'reminder', o.ref, { style: 'positive' }),
+    ...(o.team ? [] : [execute('Start', 'start', t, 'reminder', o.ref, { style: 'positive' })]),
     execute('Close', 'close', t, 'reminder', o.ref),
     open,
   ])
 }
 
-/** Escalation card for the Escalations channel, with a picker to reassign the ticket. */
+/** Escalation card for the senior accountant (team: Close only), or for the Admins with a picker to reassign the ticket. */
 export function escalationCard(
   t: TicketForCard,
   o: {
@@ -249,6 +241,7 @@ export function escalationCard(
     ref: string
     accountants: { vaId: string; name: string }[]
     handled?: CardHandled
+    team?: boolean
   },
 ): AdaptiveCard {
   const body = ticketBody(
@@ -259,6 +252,7 @@ export function escalationCard(
   const open = openUrl('Open in Shadow', ticketUrl(o.siteUrl, t.clientId, t.id))
   // A ping does not resolve the escalation: keep the picker and buttons, with the ping shown as a note above them.
   if (o.handled && o.handled.action !== 'pinged') return card([...body, ...handledBlocks(o.handled)], [open])
+  if (o.team) return card(body, [execute('Close', 'close', t, 'escalation', o.ref), open])
   const note = o.handled ? handledBlocks(o.handled) : []
   const choices = o.accountants.map((a) => ({ title: clip(a.name || a.vaId, 80), value: a.vaId }))
   const picker: Record<string, unknown> = {
@@ -279,62 +273,15 @@ export function escalationCard(
   )
 }
 
-/** Opens the client page on one file, highlighted, with its View and Push to NEO buttons (they run in the browser on
- *  this laptop, so the card cannot open the file itself). `file` makes the page list it even when newer files push it
- *  out of the latest 10. */
-export function fileUrl(siteUrl: string, clientId: string, uploadId: string): string {
-  const id = encodeURIComponent(uploadId)
-  return `${clientUrl(siteUrl, clientId)}?file=${id}#file-${id}`
-}
-
-/** Most characters of a file's caption shown on the files card. */
-export const MAX_CAPTION = 200
-
-/** One file per row: name, the text the client typed under it (masked), time, and a View button that opens Shadow
- *  on that file. */
-function fileRow(f: { name: string; at: string; url: string; caption?: string | null }) {
-  const caption = safe(f.caption, MAX_CAPTION)
-  const items: unknown[] = [text(safe(f.name, 120) || 'Unnamed file')]
-  if (caption) items.push(text(`"${caption}"`, { isSubtle: true, spacing: 'None', italic: true }))
-  items.push(text(formatIst(f.at) || ' ', { isSubtle: true, spacing: 'None', size: 'Small' }))
-  return {
-    type: 'ColumnSet',
-    separator: true,
-    columns: [
-      {
-        type: 'Column',
-        width: 'stretch',
-        verticalContentAlignment: 'Center',
-        items,
-      },
-      { type: 'Column', width: 'auto', verticalContentAlignment: 'Center', items: [{ type: 'ActionSet', actions: [openUrl('View', f.url)] }] },
-    ],
-  }
-}
-
-/** New files from a client. Links only, no Execute buttons: a View link per file, and one for all of them. */
-export function filesCard(o: {
-  clientId: string
-  clientName: string
-  files: { id: string; name: string; at: string; caption?: string | null }[]
-  siteUrl: string
-}): AdaptiveCard {
-  const n = o.files.length
-  const body: unknown[] = [heading(`${n} new ${n === 1 ? 'file' : 'files'} from ${safe(o.clientName, 120)}`)]
-  for (const f of o.files.slice(0, MAX_FILES)) body.push(fileRow({ ...f, url: fileUrl(o.siteUrl, o.clientId, f.id) }))
-  if (n > MAX_FILES) body.push(text(`+ ${n - MAX_FILES} more`, { isSubtle: true }))
-  return card(body, [openUrl('Open files in Shadow', `${clientUrl(o.siteUrl, o.clientId)}#files`)])
-}
-
 /** What the bot does and the commands it understands. */
 export function helpCard(o: { siteUrl: string }): AdaptiveCard {
   return card(
     [
       heading('Shadow Accountant in Teams'),
       text(
-        'I send you everything here, in this chat: new tickets, reminders when a client is waiting, client files and ' +
-          'follow-ups for your clients (Senior Accountants), and escalations (Admins). Senior Accountants open each ' +
-          'card in Shadow to work on it; Admins can also reassign, ping or close from the card. Before a client gets a ' +
+        'I send you everything here, in this chat. New tickets, reminders when a client is waiting and follow-ups go to ' +
+          'the interns of the client first. If a client is still waiting, or a follow-up is missed, I tell the Senior ' +
+          'Accountant. A client with no intern here goes straight to the Senior Accountant. Before a client gets a ' +
           'reminder for a document, I ask the Senior Accountant and interns first: nothing goes out until one of you approves.',
       ),
       text('In this chat', { weight: 'Bolder', spacing: 'Medium' }),
@@ -342,7 +289,7 @@ export function helpCard(o: { siteUrl: string }): AdaptiveCard {
         ['Ask', 'Anything about your clients, for example "open tickets for Puneeth\'s clients". Answers come with sources.'],
         ['General', 'Accounting, GST or Tally questions, or help drafting a message.'],
         ['Save', 'Paste a call transcript or meeting notes and say "save this for <client>". Press Save on the card to store it.'],
-        ['Close', 'Say "close the GST ticket for <client>". I show the ticket with a link to close it in Shadow (Admins can press Close on the card).'],
+        ['Close', 'Say "close the GST ticket for <client>". I show the ticket. Press Close on the card.'],
         ['Remind', 'Say "remind <client> about the bank statement on Thursday at 11 am". Check the date and time on the card and press Set reminder.'],
         ['new chat', 'Forget our earlier messages and start fresh'],
         ['help', 'Show this card'],
