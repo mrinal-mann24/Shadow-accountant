@@ -61,6 +61,67 @@ describe('maskCredentials', () => {
     expect(maskCredentials('mera password Abc@1 hai')).toBe(`mera password ${HIDDEN} hai`)
     expect(maskCredentials('पासवर्ड Abc@1')).toBe(`पासवर्ड ${HIDDEN}`)
   })
+  it('hides short forms: pw, un, uid, user, and common misspellings', () => {
+    const H = HIDDEN
+    const cases: [string, string][] = [
+      ['GST Login:\nUsername: demo\nPw: Fake@11111', `GST Login:\nUsername: ${H}\nPw: ${H}`],
+      ['GST un: demo_1 pw: Fake&2222 ( F is capital)', `GST un: ${H} pw: ${H} ( F is capital)`],
+      ['HR = UR ID - demo_01 PW= Fakeu%1234', `HR = UR ID - demo_01 PW= ${H}`],
+      ['DL=demo PW=Fakeu#21 RJ=demo PW= Fakeu#123', `DL=demo PW=${H} RJ=demo PW= ${H}`],
+      ['UP = demo_up PW =Fake@2026', `UP = demo_up PW =${H}`],
+      ['pw - Fakepass', `pw - ${H}`],
+      ['pw Fake@123', `pw ${H}`],
+      ['P/W: Fake123', `P/W: ${H}`],
+      ['uid: demo99', `uid: ${H}`],
+      ['User: demo99', `User: ${H}`],
+      ['Passward: Fake123', `Passward: ${H}`],
+      ['Pasword is Fake123', `Pasword is ${H}`],
+      ['Passwords: Fake123', `Passwords: ${H}`],
+      ['Password :- Fake123', `Password :- ${H}`],
+    ]
+    for (const [text, masked] of cases) {
+      expect(maskCredentials(text)).toBe(masked)
+      expect(maskCredentials(masked)).toBe(masked)
+    }
+  })
+  it('hides the value when the label is bold or italic in WhatsApp', () => {
+    for (const t of ['*Pw:* Fake@123', '*Password*: Fake@123', '*Password:* *Fake@123*', '_un_: Fake@123']) {
+      expect(maskCredentials(t)).not.toContain('Fake')
+    }
+  })
+  it('hides the whole value even when it starts with a mark or contains a credential word', () => {
+    for (const v of ['_Zq', '_12', '*2024', '**9x', '~to', '*sms', 'Fake@user:1', 'pw-12345', 'PW=abc99', 'x,pin:9']) {
+      expect(maskCredentials(`password: ${v}`)).toBe(`password: ${HIDDEN}`)
+    }
+  })
+  it('hides pw values after filler words, arrows and dashes, and logins joined without spaces', () => {
+    for (const t of [
+      'pw is Fake@123', 'Pw hai Fake@123', 'pw. Fake@123', 'Pw -> Fake@123', 'pass - Fake@123', 'un - Fake99', 'user - Fake99',
+      'UN=Fake99,PW=Fake@123', 'un:Fake99/pw:Fake@123', 'userid/password: Fake@123', 'password pw: Fake@123',
+      'user id = Fake99,password - Fake@123', 'OTP: Fake99/pw: Fake@123',
+    ]) {
+      const once = maskCredentials(t)
+      expect(once).not.toContain('Fake')
+      expect(maskCredentials(once)).toBe(once)
+    }
+    expect(maskCredentials(`UN=demo,PW=${HIDDEN}`)).toBe(`UN=${HIDDEN}`)
+  })
+  it('leaves words that only look like the short forms', () => {
+    for (const t of [
+      'UN report on GST',
+      'un-audited financials for FY 2025-26',
+      'the user asked for the invoice',
+      'pw is not working',
+      'please share the passwords for both portals',
+      'need the passwords kindly',
+      'pw change kar diya',
+      'share pw asap!',
+      'User: Ramesh uploaded the bills',
+      'username, password are needed',
+      'pass the entry for *14,000*',
+      'raw: material 200 kg, view = summary',
+    ]) expect(maskCredentials(t)).toBe(t)
+  })
   it('keeps accounting numbers that only sit near bank or credit words', () => {
     for (const t of [
       'ITC credit challan 9876543210 paid',
@@ -74,6 +135,10 @@ describe('maskCredentials', () => {
     const started = Date.now()
     maskCredentials(`otp${' '.repeat(65_000)}x`)
     maskCredentials('password '.repeat(5_000))
+    maskCredentials(`pw${' '.repeat(65_000)}x`)
+    for (const t of ['pw: ', 'pw:', 'pw-', 'un=', 'user:', 'pin:', 'password:', 'password *“', 'pw*', 'pw/', 'user:x,']) maskCredentials(t.repeat(5_000) + 'x')
+    maskCredentials(`pw ${'x'.repeat(65_000)}`)
+    maskCredentials(`password ${'*'.repeat(65_000)}`)
     expect(Date.now() - started).toBeLessThan(500)
   })
   it('handles empty input', () => {
