@@ -5,7 +5,6 @@ import {
   newIssueCard,
   cardAttachment,
   escalationCard,
-  filesCard,
   followUpCard,
   followUpRefParts,
   formatIst,
@@ -284,55 +283,6 @@ describe('escalationCard', () => {
   })
 })
 
-describe('filesCard', () => {
-  it('lists up to 10 files with + n more and only an Open client link', () => {
-    const files = Array.from({ length: 13 }, (_, i) => ({ id: `u-${i + 1}`, name: `invoice-${i + 1}.pdf`, at: '2026-11-18T10:15:00Z' }))
-    const c = filesCard({ clientId: 'c-9', clientName: 'Acme Traders', files, siteUrl: SITE })
-    const s = json(c)
-    expect(s).toContain('13 new files from Acme Traders')
-    expect(s).toContain('invoice-10.pdf')
-    expect(s).not.toContain('invoice-11.pdf')
-    expect(s).toContain('+ 3 more')
-    expect(executes(c)).toHaveLength(0)
-    expect(openUrls(c)).toEqual([
-      { type: 'Action.OpenUrl', title: 'Open files in Shadow', url: 'https://shadow.example.com/clients/c-9#files' },
-    ])
-  })
-
-  it('gives each shown file a View button that opens Shadow on that file', () => {
-    const files = Array.from({ length: 12 }, (_, i) => ({ id: `u ${i + 1}`, name: `f-${i + 1}.pdf`, at: '' }))
-    const s = JSON.stringify(filesCard({ clientId: 'c-9', clientName: 'Acme', files, siteUrl: SITE }).body)
-    const views = [...s.matchAll(/"title":"View","url":"([^"]+)"/g)].map((m) => m[1])
-    expect(views).toHaveLength(10)
-    expect(views[0]).toBe('https://shadow.example.com/clients/c-9?file=u%201#file-u%201')
-    expect(s).not.toContain('file=u%2011')
-  })
-
-  it('uses the singular for one file', () => {
-    const c = filesCard({ clientId: 'c-9', clientName: 'Acme', files: [{ id: 'u-1', name: 'a.pdf', at: '' }], siteUrl: SITE })
-    expect(json(c)).toContain('1 new file from Acme')
-    expect(json(c)).not.toContain('more')
-  })
-
-  it('shows the text the client typed under a file, masked, plain and clipped; nothing when there is none', () => {
-    const files = [
-      { id: 'u-1', name: 'oct.pdf', at: '', caption: 'October bill, please book it under AP' },
-      { id: 'u-2', name: 'login.jpg', at: '', caption: 'portal password: Abc@1234 [x](https://evil.test)' },
-      { id: 'u-3', name: 'long.pdf', at: '', caption: 'x'.repeat(500) },
-      { id: 'u-4', name: 'plain.pdf', at: '', caption: null },
-    ]
-    const s = JSON.stringify(filesCard({ clientId: 'c-9', clientName: 'Acme', files, siteUrl: SITE }).body)
-    expect(s).toContain('\\"October bill, please book it under AP\\"')
-    expect(s).not.toContain('Abc@1234')
-    expect(s).not.toContain('https://evil.test')
-    expect(s).not.toContain('x'.repeat(201))
-    // u-4 has no caption: its row is the name and the time only.
-    const rows = (filesCard({ clientId: 'c-9', clientName: 'Acme', files: [files[3]], siteUrl: SITE }).body as { columns?: { items: unknown[] }[] }[])
-      .filter((b) => b.columns)
-    expect(rows[0].columns![0].items).toHaveLength(2)
-  })
-})
-
 describe('plainText (client text never becomes a link or an image)', () => {
   const ZWSP = '\u200B'
 
@@ -370,7 +320,6 @@ describe('plainText (client text never becomes a link or an image)', () => {
       reminderCard(evil, { siteUrl: SITE, waitingMinutes: 60, ref: 'r' }),
       escalationCard(evil, { siteUrl: SITE, waitingMinutes: 120, ref: 'e', accountants: [] }),
       ticketCard(evil, { siteUrl: SITE, handled: { action: 'closed', by: 'A', at: '', note: '[n](https://evil.test/n)' } }),
-      filesCard({ clientId: 'c-9', clientName: evil.clientName, siteUrl: SITE, files: [{ id: 'u-1', name: '[f](https://evil.test/f)', at: '' }] }),
     ]
     for (const c of cards) {
       const body = JSON.stringify(c.body)
@@ -584,25 +533,25 @@ describe('followUpCard', () => {
   })
 })
 
-describe('readOnly cards (sent to a Senior Accountant)', () => {
+describe("cards sent to the client's interns or senior accountant", () => {
   const onlyOpen = (c: AdaptiveCard, url: string) => {
     expect(executes(c)).toHaveLength(0)
     expect(actions(c)).toEqual([{ type: 'Action.OpenUrl', title: 'Open in Shadow', url }])
     expect(json(c)).not.toContain('Action.Execute')
   }
 
-  it('ticketCard: only Open in Shadow; without readOnly the Start, Close, Not a ticket buttons stay', () => {
-    const c = ticketCard(ticket, { siteUrl: SITE, readOnly: true })
-    onlyOpen(c, TICKET_LINK)
-    expect(textsOf(c)[0]).toBe('New ticket: Acme Traders')
-    expect(executes(ticketCard(ticket, { siteUrl: SITE, readOnly: false })).map((a) => a.title)).toEqual(['Start', 'Close', 'Not a ticket'])
-  })
-
-  it('reminderCard: only Open in Shadow; without readOnly Start and Close stay', () => {
-    const c = reminderCard(ticket, { siteUrl: SITE, waitingMinutes: 90, ref: 'r-1', readOnly: true })
-    onlyOpen(c, TICKET_LINK)
-    expect(json(c)).toContain('Client waiting 1 h 30 min (business hours)')
-    expect(executes(reminderCard(ticket, { siteUrl: SITE, waitingMinutes: 90, ref: 'r-1' })).map((a) => a.title)).toEqual(['Start', 'Close'])
+  it('ticket, reminder and escalation cards to the team: Close (and Not a ticket on a new ticket), never Start, Reassign or Ping', () => {
+    const titles = (c: AdaptiveCard) => executes(c).map((a) => a.title)
+    const esc = { siteUrl: SITE, waitingMinutes: 125, ref: 'e-1', accountants: [{ vaId: 'va-1', name: 'Asha' }] }
+    const rem = { siteUrl: SITE, waitingMinutes: 90, ref: 'r-1' }
+    expect(titles(ticketCard(ticket, { siteUrl: SITE, team: true }))).toEqual(['Close', 'Not a ticket'])
+    expect(titles(reminderCard(ticket, { ...rem, team: true }))).toEqual(['Close'])
+    expect(titles(escalationCard(ticket, { ...esc, team: true }))).toEqual(['Close'])
+    expect(json(escalationCard(ticket, { ...esc, team: true }))).not.toContain('Input.ChoiceSet')
+    // The Admins keep all of them.
+    expect(titles(ticketCard(ticket, { siteUrl: SITE }))).toEqual(['Start', 'Close', 'Not a ticket'])
+    expect(titles(reminderCard(ticket, rem))).toEqual(['Start', 'Close'])
+    expect(titles(escalationCard(ticket, esc))).toEqual(['Reassign', 'Ping accountant'])
   })
 
   it('followUpCard: only Open in Shadow for due, chase, missed and repeat; without readOnly the buttons stay', () => {
@@ -620,20 +569,15 @@ describe('readOnly cards (sent to a Senior Accountant)', () => {
     }
   })
 
-  it('closeTicketCard: heading Close in Shadow, says to close it there, only Open in Shadow; default keeps Close', () => {
-    const c = closeTicketCard(ticket, { siteUrl: SITE, readOnly: true })
-    onlyOpen(c, TICKET_LINK)
-    expect(textsOf(c)[0]).toBe('Close in Shadow: Acme Traders')
-    expect(textsOf(c)).toContain('Open the ticket in Shadow and close it there.')
-    expect(json(c)).not.toContain('Close this ticket?')
-    expect(json(c)).not.toContain('Nothing changes until you press Close.')
-    const admin = closeTicketCard(ticket, { siteUrl: SITE, readOnly: false })
-    expect(executes(admin).map((a) => a.title)).toEqual(['Close'])
-    expect(textsOf(admin)[0]).toBe('Close this ticket? Acme Traders')
+  it('closeTicketCard: a Close button, nothing closes until it is pressed', () => {
+    const c = closeTicketCard(ticket, { siteUrl: SITE })
+    expect(executes(c).map((a) => a.title)).toEqual(['Close'])
+    expect(textsOf(c)[0]).toBe('Close this ticket? Acme Traders')
+    expect(textsOf(c)).toContain('Nothing changes until you press Close.')
   })
 
-  it('handled wins over readOnly: who did what, and the link', () => {
-    const h = ticketCard(ticket, { siteUrl: SITE, readOnly: true, handled: { action: 'closed', by: 'Admin', at: '2026-11-18T10:15:00Z' } })
+  it('handled wins over team: who did what, and the link', () => {
+    const h = ticketCard(ticket, { siteUrl: SITE, team: true, handled: { action: 'closed', by: 'Admin', at: '2026-11-18T10:15:00Z' } })
     onlyOpen(h, TICKET_LINK)
     expect(json(h)).toContain('Closed by Admin')
   })
@@ -641,7 +585,7 @@ describe('readOnly cards (sent to a Senior Accountant)', () => {
   it('the help card no longer tells everyone to use the buttons', () => {
     const s = json(helpCard({ siteUrl: SITE }))
     expect(s).not.toContain('Use the buttons on a card')
-    expect(s).toContain('Senior Accountants open each card in Shadow')
+    expect(s).toContain('the interns of the client first')
   })
 })
 

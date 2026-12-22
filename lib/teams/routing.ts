@@ -2,9 +2,9 @@
 // Used by the teams-notify job (lib/teams/notify.ts), the follow-ups job (lib/followups/job.ts), the bot
 // (ping and reassign) and Shadow Issues (lib/issues/notify.ts). Pure apart from the injected store and user lookup, so it is unit tested.
 //
-//   Senior Accountant  -> their own 1:1 chat (cards for their clients: tickets, reminders, files, follow-ups)
-//   Admin, Engineer    -> their own 1:1 chat (escalations)
-//   Intern             -> their own 1:1 chat, only through interns(clientId) (touches trial notes for their clients)
+//   Intern             -> their own 1:1 chat: first line for their clients (new tickets, reminders, follow-ups)
+//   Senior Accountant  -> their own 1:1 chat: escalations, and the first line where no intern can be reached
+//   Admin, Engineer    -> their own 1:1 chat: only what has no senior accountant to go to
 //   Shadow Issues      -> engineers() and person(email): 1:1 chats only, never a channel
 //   nobody in 1:1      -> the accountant's linked channel / the Escalations channel, when those still exist
 //
@@ -23,6 +23,10 @@ export type Routes = {
   escalations(): DeliveryTarget[]
   /** 1:1 chats of the interns assigned to this client (their clients plus sub-groups). No channel fallback. */
   interns(clientId: string): DeliveryTarget[]
+  /** Who hears about a client first: its interns in Teams, else the accountant (1:1 or linked channel), else []. */
+  firstLine(clientId: string, vaId: string | null): DeliveryTarget[]
+  /** No intern found for the client, but a lookup failed that may be its intern's: a first-line card should wait. */
+  internsUnknown(clientId: string): boolean
   /** 1:1 chats of Engineers only (not Admins), leaving out exceptEmail. No channel fallback. Used by Shadow Issues. */
   engineers(exceptEmail?: string): DeliveryTarget[]
   /** This person's own 1:1 chat while they still have access, else null. No channel fallback. */
@@ -69,6 +73,8 @@ export async function buildRoutes(
   const engineerEmails: string[] = []
   const skipped: string[] = []
   let lookupFailed = false
+  let internLookupFailed = false
+  const accountantEmails = new Set(vaEmails.values())
   // Look everyone up together (each lookup reads the accountants and auth users), then route in stored order.
   const entries = Object.entries(chats)
   const looked = await Promise.all(
@@ -84,6 +90,7 @@ export async function buildRoutes(
     const r = looked[i]
     if (!r.ok) {
       lookupFailed = true
+      if (!accountantEmails.has(email.trim().toLowerCase())) internLookupFailed = true
       skipped.push(`${email}: lookup failed (${r.error})`)
       continue
     }
@@ -106,17 +113,27 @@ export async function buildRoutes(
   const escalationsChannel = channel(map?.escalations)
   const finalEscalations = escalations.length ? escalations : escalationsChannel ? [escalationsChannel] : []
 
+  const accountant = (vaId: string | null): DeliveryTarget | null => {
+    if (!vaId) return null
+    const own = byVa.get(vaId)
+    if (own) return own
+    const email = vaEmails.get(vaId)
+    if (email && chats[email]) return null // uses the 1:1 chat, but it cannot be used this run: no channel fallback
+    return channel(map?.accountants[vaId])
+  }
+  const interns = (clientId: string) => internTargets.filter((i) => i.clientIds.has(clientId)).map((i) => i.target)
+
   return {
-    accountant: (vaId) => {
-      if (!vaId) return null
-      const own = byVa.get(vaId)
-      if (own) return own
-      const email = vaEmails.get(vaId)
-      if (email && chats[email]) return null // uses the 1:1 chat, but it cannot be used this run: no channel fallback
-      return channel(map?.accountants[vaId])
-    },
+    accountant,
     escalations: () => finalEscalations,
-    interns: (clientId) => internTargets.filter((i) => i.clientIds.has(clientId)).map((i) => i.target),
+    interns,
+    firstLine: (clientId, vaId) => {
+      const team = interns(clientId)
+      if (team.length) return team
+      const senior = accountant(vaId)
+      return senior ? [senior] : []
+    },
+    internsUnknown: (clientId) => internLookupFailed && interns(clientId).length === 0,
     engineers: (exceptEmail) => {
       const except = exceptEmail?.trim().toLowerCase()
       const out: DeliveryTarget[] = []
@@ -127,7 +144,7 @@ export async function buildRoutes(
       return out
     },
     person: (email) => byEmail.get(email.trim().toLowerCase()) ?? null,
-    any: byVa.size > 0 || finalEscalations.length > 0 || Object.keys(map?.accountants ?? {}).length > 0,
+    any: byVa.size > 0 || internTargets.length > 0 || finalEscalations.length > 0 || Object.keys(map?.accountants ?? {}).length > 0,
     skipped,
     lookupFailed,
   }

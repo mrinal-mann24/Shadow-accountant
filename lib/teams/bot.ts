@@ -398,12 +398,12 @@ const knownChats = new Map<string, string>()
 /** What a person gets in their 1:1 chat, by role. Shown once, when Shadow first learns their chat. */
 export function setupLine(user: AppUser): string {
   if (user.role === 'senior_accountant') {
-    return "You are set up. I will send you new tickets, reminders, client files and follow-ups for your clients here. Ask me anything about them, or type help."
+    return "You are set up. New tickets go to the client's interns first. I will tell you here when a client is still waiting or a follow-up is missed, and send you everything for clients with no intern here. Ask me anything about your clients, or type help."
   }
   if (user.role === 'intern') {
-    return 'You are set up. Ask me anything about your clients here, or type help. Work your tickets in Shadow.'
+    return 'You are set up. I will send you new tickets, reminders and follow-ups for your clients here. If a client is still waiting, I tell the Senior Accountant. Ask me anything about your clients, or type help.'
   }
-  return 'You are set up. I will send you escalations (clients waiting too long, repeat asks, missed promises) here. Ask me anything about any client, or type help.'
+  return 'You are set up. Client cards go to the interns and Senior Accountants. I send them to you only when a client has no Senior Accountant here. Ask me anything about any client, or type help.'
 }
 
 /**
@@ -504,8 +504,8 @@ async function handleCardAction(activity: Activity, deps: BotDeps): Promise<BotR
   if (who.kind === 'unknown') return invokeMessage(NOT_SET_UP)
   if (who.kind === 'failed') return invokeMessage(LOOKUP_FAILED)
   const { user, email } = who
-  // Older cards in an accountant's chat still show Start / Close / Not a ticket: refuse those clicks.
-  if (isAccountantRole(user.role)) return invokeMessage(USE_SHADOW)
+  // Interns and senior accountants may close their own clients' tickets (checked below); the rest is for Admins.
+  if (isAccountantRole(user.role) && data.action !== 'close' && data.action !== 'not_ticket') return invokeMessage(USE_SHADOW)
   const now = (deps.now ?? (() => new Date()))()
   const at = now.toISOString()
   const action = ACTION_DONE[data.action]
@@ -549,7 +549,7 @@ async function handleCardAction(activity: Activity, deps: BotDeps): Promise<BotR
           const ticketId = data.ticketId
           later(deps, 'reassign post', async () => {
             const t = await deps.store.ticketForCard(ticketId)
-            if (t) await deps.connector.send(dest.target.serviceUrl, dest.target.id, cardAttachment(ticketCard(t, { siteUrl: deps.siteUrl, readOnly: true })))
+            if (t) await deps.connector.send(dest.target.serviceUrl, dest.target.id, cardAttachment(ticketCard(t, { siteUrl: deps.siteUrl, team: true })))
           })
         }
         break
@@ -562,7 +562,7 @@ async function handleCardAction(activity: Activity, deps: BotDeps): Promise<BotR
         if (!dest) return invokeMessage(NO_ACCOUNTANT_CHAT)
         const acc = dest.accountant
         // Its own ref, so clicks on this reminder are not recorded on the real reminder row.
-        const card = reminderCard(t, { siteUrl: deps.siteUrl, waitingMinutes: waitingMinutes(t, now), ref: `${data.ref}#ping`, readOnly: true })
+        const card = reminderCard(t, { siteUrl: deps.siteUrl, waitingMinutes: waitingMinutes(t, now), ref: `${data.ref}#ping`, team: true })
         const out: OutgoingActivity = cardAttachment(card)
         if (dest.personal) {
           out.text = 'An Admin asked you to pick this up.'
@@ -617,8 +617,8 @@ async function handleCardAction(activity: Activity, deps: BotDeps): Promise<BotR
   }
 
   const clicked = await build(data.kind, data.ref)
-  // Best effort, after the answer: refresh the stored copies of the cards (other viewers, and the ticket card in the
-  // accountant channel). A ping changes nothing on them.
+  // Best effort, after the answer: refresh the stored copies of the cards (other viewers, and the first copy of
+  // the ticket card). A ping changes nothing on them.
   if (!isPing) {
     later(deps, 'card update', async () => {
       for (const r of rows) {
@@ -985,8 +985,7 @@ async function closeCardFor(deps: BotDeps, user: AppUser, ticketId: string): Pro
   if (own.status === 'closed') return ALREADY_CLOSED
   const t = await deps.store.ticketForCard(ticketId)
   if (!t) return NOT_FOUND
-  // Senior Accountants close it in Shadow: their card has only the Open in Shadow link.
-  return closeTicketCard(t, { siteUrl: deps.siteUrl, readOnly: isAccountantRole(user.role) })
+  return closeTicketCard(t, { siteUrl: deps.siteUrl })
 }
 
 // ---------------------------------------------------------------- save card clicks

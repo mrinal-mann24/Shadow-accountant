@@ -81,7 +81,7 @@ import {
   type FollowUpView,
   type ScanMessage,
 } from './types'
-import type { NotificationKind, NotificationRow, OutgoingActivity, TeamsChannelMap, TeamsConnector, TeamsStore } from '@/lib/teams/types'
+import type { NotificationKind, NotificationRow, OutgoingActivity, PersonalChats, TeamsChannelMap, TeamsConnector, TeamsStore } from '@/lib/teams/types'
 import { FIRST_TOUCH_OFFICE, HOLDING_OFFICE } from '@/lib/touches/templates'
 
 const TZ = 'Asia/Kolkata'
@@ -279,7 +279,8 @@ function fakeTeams(o: { map?: TeamsChannelMap | null; claimResult?: boolean } = 
     released: [],
     channels: async () => (o.map === undefined ? MAP : o.map),
     saveChannels: async () => {},
-    personalChats: async () => ({}),
+    // Radha, the intern of both clients, unless the test sets its own map (then nobody has a 1:1 chat).
+    personalChats: async (): Promise<PersonalChats> => (o.map === undefined ? { 'radha@x.in': { conversationId: 'a:radha', serviceUrl: MAP.serviceUrl, name: 'Radha', at: '' } } : {}),
     savePersonalChat: async () => {},
     sentRefs: async (kind, refs) => new Set(refs.filter((r) => rows.has(key(kind, r)))),
     claim: vi.fn(async (r) => {
@@ -369,6 +370,8 @@ function run(e: Env, o: { write?: boolean; now?: Date; since?: string | null; bu
       siteUrl: 'https://shadow.test',
       teamNumbers: new Set(['9000000009']),
       timezone: TZ,
+      resolveUser: async (email) =>
+        email === 'radha@x.in' ? { id: 'u9', email, name: 'Radha', role: 'intern', vaId: null, clientIds: ['c1', 'c2'] } : null,
       ...extra,
     },
   )
@@ -397,7 +400,7 @@ describe('promises', () => {
     expect(e.ai.team).toHaveBeenCalledWith(expect.objectContaining({ message_id: 'm1', direction: 'outgoing' }), [], '2026-11-18')
     expect(e.store.rows).toEqual([expect.objectContaining({ kind: 'promise', item: 'GST working', due_at: ist('2026-11-18T17:00:00') })])
     expect(e.connector.sent).toEqual([
-      { conversationId: 'ch-va1', card: expect.objectContaining({ what: 'due', ref: followUpRef('fu1', 'due', cyc(ist('2026-11-18T17:00:00'))) }) },
+      { conversationId: 'a:radha', card: expect.objectContaining({ what: 'due', ref: followUpRef('fu1', 'due', cyc(ist('2026-11-18T17:00:00'))) }) },
     ])
     expect(e.teams.rows.get(`reminder:${followUpRef('fu1', 'due', cyc(ist('2026-11-18T17:00:00')))}`)).toMatchObject({ client_id: 'c1', activity_id: 'act-1' })
     expect(e.store.rows[0].reminder_count).toBe(1)
@@ -456,7 +459,7 @@ describe('promises', () => {
     await run(e, { now: new Date(ist('2026-11-18T17:05:00')) })
     expect(e.store.rows[0]).toMatchObject({ status: 'missed', resolved_by: 'ai', escalated_at: ist('2026-11-18T17:05:00') })
     expect(e.connector.sent[1]).toEqual({
-      conversationId: 'ch-esc',
+      conversationId: 'ch-va1',
       card: expect.objectContaining({ what: 'missed', ref: followUpRef('fu1', 'missed', cyc(ist('2026-11-18T17:00:00'))) }),
     })
     await run(e, { now: new Date(ist('2026-11-18T17:20:00')) })
@@ -499,10 +502,10 @@ describe('documents', () => {
     await at('2026-11-26T15:05:00')
     const c = cyc(ist('2026-11-18T19:00:00'))
     expect(e.connector.sent.map((s) => [s.conversationId, s.card.ref])).toEqual([
-      ['ch-va1', followUpRef('fu1', 'chase', c * 10 + 1)],
-      ['ch-va1', followUpRef('fu1', 'chase', c * 10 + 2)],
-      ['ch-va1', followUpRef('fu1', 'chase', c * 10 + 3)],
-      ['ch-esc', followUpRef('fu1', 'missed', c)],
+      ['a:radha', followUpRef('fu1', 'chase', c * 10 + 1)],
+      ['a:radha', followUpRef('fu1', 'chase', c * 10 + 2)],
+      ['a:radha', followUpRef('fu1', 'chase', c * 10 + 3)],
+      ['ch-va1', followUpRef('fu1', 'missed', c)],
     ])
     expect(e.store.rows[0]).toMatchObject({ status: 'open', reminder_count: 3, escalated_at: ist('2026-11-26T10:05:00') })
   })
@@ -670,8 +673,8 @@ describe('repeat asks', () => {
     expect(ai.client).toHaveBeenCalledWith(expect.objectContaining({ message_id: 'r1', direction: 'incoming' }), [], [])
     const ref = followUpRef('fu1', 'repeat')
     expect(e.connector.sent).toEqual([
-      { conversationId: 'ch-esc', card: expect.objectContaining({ what: 'repeat', ref, kind: 'escalation' }) },
-      { conversationId: 'ch-va1', card: expect.objectContaining({ what: 'repeat', ref, kind: 'reminder' }) },
+      { conversationId: 'ch-va1', card: expect.objectContaining({ what: 'repeat', ref, kind: 'escalation' }) },
+      { conversationId: 'a:radha', card: expect.objectContaining({ what: 'repeat', ref, kind: 'reminder' }) },
     ])
     expect([...e.teams.rows.keys()]).toEqual([`escalation:${ref}`, `reminder:${ref}`])
     expect(e.store.rows[0].escalated_at).toBe(NOW.toISOString())
@@ -804,9 +807,9 @@ describe('dry run', () => {
       alerts: {
         missed: ['p1'],
         cards: [
-          { kind: 'escalation', what: 'repeat', followUpId: 'r1', channel: 'Escalations', status: 'would_send' },
-          { kind: 'reminder', what: 'repeat', followUpId: 'r1', channel: 'Asha', status: 'would_send' },
-          { kind: 'escalation', what: 'missed', followUpId: 'p1', channel: 'Escalations', status: 'would_send' },
+          { kind: 'escalation', what: 'repeat', followUpId: 'r1', channel: 'Asha', status: 'would_send' },
+          { kind: 'reminder', what: 'repeat', followUpId: 'r1', channel: 'Radha (1:1)', status: 'would_send' },
+          { kind: 'escalation', what: 'missed', followUpId: 'p1', channel: 'Asha', status: 'would_send' },
         ],
       },
     })
@@ -849,16 +852,16 @@ describe('Teams sends', () => {
     const map: TeamsChannelMap = { ...MAP, accountants: {} }
     const e = env({ store: fakeStore({ rows: asks(1) }), teams: fakeTeams({ map }) })
     const res = await run(e)
-    expect(e.connector.sent.map((s) => s.conversationId)).toEqual(['ch-esc', 'ch-esc'])
+    expect(e.connector.sent.map((s) => s.conversationId)).toEqual(['ch-esc'])
     expect(res.errors).toEqual([expect.stringMatching(/Accountant va1 \(va1\) has not opened Shadow in Teams: 1 follow-up card/)])
   })
 
-  it("the card to the accountant's own channel is read-only (no Action.Execute); escalations to the Admins keep the buttons", async () => {
+  it("the intern hears first and the senior gets the escalation; both cards are read-only", async () => {
     const e = env({ store: fakeStore({ rows: asks(1) }) })
     await run(e)
     expect(e.connector.sent.map((s) => [s.conversationId, s.card.kind, s.card.readOnly])).toEqual([
-      ['ch-esc', 'escalation', false],
-      ['ch-va1', 'reminder', true],
+      ['ch-va1', 'escalation', true],
+      ['a:radha', 'reminder', true],
     ])
     // The real card for those options.
     const real = await vi.importActual<typeof import('@/lib/teams/cards')>('@/lib/teams/cards')
@@ -877,8 +880,19 @@ describe('Teams sends', () => {
     await run(e)
     expect(e.connector.sent.map((s) => [s.conversationId, s.card.kind, s.card.readOnly])).toEqual([
       ['ch-esc', 'escalation', false],
-      ['ch-esc', 'reminder', false],
     ])
+  })
+
+  it('a client with no intern in Teams: the senior gets the chase, and one card (not two) for a repeat ask', async () => {
+    const chase = row({ id: 'd1', kind: 'document', due_at: ist('2026-11-18T10:00:00') })
+    const e = env({ store: fakeStore({ rows: [...asks(1), chase] }), teams: fakeTeams({ map: MAP }) })
+    const res = await run(e)
+    expect(res.errors).toEqual([])
+    expect(e.connector.sent.map((s) => [s.conversationId, s.card.kind, s.card.what]).sort()).toEqual([
+      ['ch-va1', 'escalation', 'repeat'],
+      ['ch-va1', 'reminder', 'chase'],
+    ])
+    expect(e.store.rows.find((r) => r.id === 'r0')!.escalated_at).not.toBeNull()
   })
 
   it('at most 25 cards a run; a half-sent pair is finished next run', async () => {
@@ -967,7 +981,7 @@ describe('2) chase escalation rest', () => {
     for (const t of ['2026-11-24T10:20:00', '2026-11-25T18:50:00', '2026-11-26T10:00:00']) await run(e, { now: new Date(ist(t)) })
     expect(e.connector.sent).toEqual([])
     await run(e, { now: new Date(ist('2026-11-26T10:05:00')) })
-    expect(e.connector.sent.map((s) => [s.conversationId, s.card.what])).toEqual([['ch-esc', 'missed']])
+    expect(e.connector.sent.map((s) => [s.conversationId, s.card.what])).toEqual([['ch-va1', 'missed']])
   })
 })
 
@@ -1059,11 +1073,11 @@ describe('5) time budget', () => {
     const e2 = env({ store: fakeStore({ rows: [row({ id: 'r1', kind: 'repeat_ask' })] }) })
     const res2 = await runFollowUpsJob(
       { write: true, now: NOW, since: null, alertBudgetMs: 0 },
-      { store: e2.store, ai: e2.ai, teamsStore: e2.teams, connector: e2.connector, views: viewsOf(e2.store), siteUrl: 'x', teamNumbers: new Set(), timezone: TZ },
+      { store: e2.store, ai: e2.ai, teamsStore: e2.teams, connector: e2.connector, views: viewsOf(e2.store), siteUrl: 'x', teamNumbers: new Set(), timezone: TZ, resolveUser: async () => null },
     )
     expect(e2.connector.send).not.toHaveBeenCalled()
     expect(e2.store.rows[0].escalated_at).toBeNull()
-    expect(res2.details).toMatchObject({ alerts: { stoppedAtBudget: 2 }, notes: [expect.stringMatching(/Alerts stopped at the time budget: 2 card/)] })
+    expect(res2.details).toMatchObject({ alerts: { stoppedAtBudget: 1 }, notes: expect.arrayContaining([expect.stringMatching(/Alerts stopped at the time budget: 1 card/)]) })
     expect(res.errors).toEqual([])
   })
 })

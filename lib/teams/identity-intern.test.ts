@@ -27,4 +27,12 @@ describe('appUserByEmailWith for interns', () => {
     expect(await appUserByEmailWith(deps([], false), 'sofiya@example.com')).toBeNull()
     expect(await appUserByEmailWith(deps(), 'ajith@example.com')).toMatchObject({ role: 'senior_accountant', vaId: 'va1' })
   })
+
+  it('a failed intern read means no access in the bot, but an error for the card jobs (strictInterns)', async () => {
+    const broken: IdentityDeps = { ...deps(), loadInterns: async () => { throw new Error('settings down') } }
+    expect(await appUserByEmailWith(broken, 'sofiya@example.com')).toBeNull()
+    await expect(appUserByEmailWith({ ...broken, strictInterns: true }, 'sofiya@example.com')).rejects.toThrow('settings down')
+    const noFamily: IdentityDeps = { ...deps(), expandClients: async () => { throw new Error('clients down') }, strictInterns: true }
+    await expect(appUserByEmailWith(noFamily, 'sofiya@example.com')).rejects.toThrow('clients down')
+  })
 })

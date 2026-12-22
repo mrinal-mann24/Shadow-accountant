@@ -73,17 +73,17 @@ export function userProfileText(u: PromptUser, clients: ScopedClient[]): string 
   } else if (u.role === "senior_accountant") {
     lines.push(
       `- Access: only their own clients (${clientCount} client(s), listed below). They cannot see other accountants' clients.`,
-      "- In Teams, Shadow sends them new tickets, reminders when a client is waiting, new client files and follow-ups for their clients.",
+      "- In Teams, Shadow sends them escalations (a client still waiting after 120 business minutes, repeat asks, missed promises). For a client with no intern in Teams they also get the new tickets, reminders and follow-ups.",
     );
   } else if (u.role === "intern") {
     lines.push(
       `- Access: only the clients assigned to them as an intern (${clientCount} client(s), listed below, including WhatsApp sub-groups). They cannot see other clients.`,
-      "- They work tickets and follow-ups for these clients in Shadow. Teams cards for interns are not switched on yet.",
+      "- In Teams, Shadow sends them the new tickets, reminders and follow-ups for these clients first. They can press Close or Not a ticket on a ticket card.",
     );
   } else {
     lines.push(
       `- Access: all ${clientCount} client(s) and every accountant.${u.role === "engineer" ? " Engineers also see system health." : ""}`,
-      "- In Teams, Shadow sends them escalations (clients waiting too long, repeat asks, missed promises).",
+      "- In Teams, client cards go to the interns and Senior Accountants. Admins and Engineers get one only when a client has no Senior Accountant who can be reached there.",
     );
   }
   return lines.join("\n");
@@ -95,10 +95,10 @@ export const SHADOW_GUIDE = [
   "- Data Shadow has: client WhatsApp group messages (client and team), files clients shared (stored in SharePoint), meetings and transcripts, tickets, follow-ups, health scores and client profiles. It does not have Tally, AI Accountant, email or call data unless someone saved it to Shadow.",
   "- Tickets: an AI council (two models) reads each client WhatsApp message and opens or updates a ticket, with a tag (Neutral, Positive, Complaint, Escalation, or Suspense for unmatched payments).",
   "- SLA: a ticket is SLA breached when the client's last message waited longer than the allowed reply time with no team reply (clock time, 24x7).",
-  "- Reminders and escalations: a client message without a reply for 60 business minutes sends a reminder to the accountant; at 120 business minutes an escalation goes to the Admins. Business hours are Monday to Saturday, 10:00 to 19:00 India time.",
+  "- Reminders and escalations: a client message without a reply for 60 business minutes sends a reminder to the client's interns; at 120 business minutes an escalation goes to its Senior Accountant (who also gets the reminders when the client has no intern in Teams). Business hours are Monday to Saturday, 10:00 to 19:00 India time.",
   '- Follow-ups: promises the team made ("will send by Friday"), documents the team asked the client for, and repeat asks (the client asking again). Documents are chased every 2 business days, up to 3 times, then escalated. Missed promises are escalated.',
   "- Health score: a service score from 0 to 100 (higher is better) and a mood score, worked out every morning from reply times, open tickets and the client's tone, with the top reasons.",
-  '- In Teams 1:1 chat: cards arrive here with buttons (Start, Close, Not a ticket, Reassign, Ping). Commands: "help", "new chat" (forget this chat). A pasted call transcript or meeting notes can be saved to a client with a Save button.',
+  '- In Teams 1:1 chat: cards arrive here: new tickets, reminders and follow-ups to the interns of the client first, escalations to its Senior Accountant. Interns and Senior Accountants can press Close or Not a ticket on a ticket card; Start, Reassign and Ping are for Admins. Commands: "help", "new chat" (forget this chat). A pasted call transcript or meeting notes can be saved to a client with a Save button.',
   "- Shadow cannot send WhatsApp messages to clients (neither this chat nor the web app): the team replies in the client's WhatsApp group. To change tickets use the card buttons or the Shadow web app.",
   "- Clients marked inactive in the list are churned or parked; count and talk about active clients unless the user asks about inactive ones.",
 ].join("\n");

@@ -46,6 +46,10 @@ describe('buildRoutes', () => {
     expect(r.interns('c2')).toEqual([])
     expect(r.escalations()).toEqual([])
     expect(r.accountant('va1')?.id).toBe('a:asha')
+    // First line: the interns, else the accountant, else nobody.
+    expect(r.firstLine('c1', 'va1').map((t) => t.id)).toEqual(['a:radha'])
+    expect(r.firstLine('c2', 'va1').map((t) => t.id)).toEqual(['a:asha'])
+    expect(r.firstLine('c2', null)).toEqual([])
   })
 
   it('engineers() and person() use 1:1 chats only: Engineers not Admins, no channel fallback, no viewing as', async () => {

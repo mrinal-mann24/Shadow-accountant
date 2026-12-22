@@ -67,6 +67,8 @@ const ADMIN = 'admin@x.in'
 const users: Record<string, AppUser> = {
   'asha@x.in': { id: 'u1', email: 'asha@x.in', name: 'Asha', role: 'senior_accountant', vaId: 'va-1' },
   'ravi@x.in': { id: 'u2', email: 'ravi@x.in', name: 'Ravi', role: 'senior_accountant', vaId: 'va-2' },
+  'radha@x.in': { id: 'u5', email: 'radha@x.in', name: 'Radha', role: 'intern', vaId: null, clientIds: ['c1'] },
+  'nishi@x.in': { id: 'u6', email: 'nishi@x.in', name: 'Nishi', role: 'intern', vaId: null, clientIds: ['c2'] },
   'admin@x.in': { id: 'u3', email: 'admin@x.in', name: 'Admin One', role: 'admin', vaId: null },
   'eng@x.in': { id: 'u4', email: 'eng@x.in', name: 'Eng One', role: 'engineer', vaId: null },
 }
@@ -163,10 +165,12 @@ function setup(
       if (user.role === 'engineer') throw new ForbiddenError()
       if (id !== ticket.id) throw new Error('Ticket not found.')
       if (user.role === 'senior_accountant' && user.vaId !== ticket.vaId) throw new ForbiddenError()
+      if (user.role === 'intern' && !user.clientIds?.includes(ticket.clientId)) throw new ForbiddenError()
     }),
     ticketForUser: vi.fn(async (user: AppUser, id: string) => {
       if (id !== ticket.id) return null
       if (user.role === 'senior_accountant' && user.vaId !== ticket.vaId) return null
+      if (user.role === 'intern' && !user.clientIds?.includes(ticket.clientId)) return null
       return { id: ticket.id, clientId: ticket.clientId, vaId: ticket.vaId, status: o.ticketStatus ?? ticket.status }
     }),
     reassignTicket: vi.fn(async (user: AppUser) => {
@@ -422,12 +426,12 @@ describe('card actions', () => {
     expect(s.recorded.map((x) => `${x.kind}:${x.ref}:${x.action}`)).toEqual([`reminder:${R1}:started`, 'ticket:t1:started'])
   })
 
-  it('a senior accountant (own client or another) clicking start, close or not_ticket is told to use Shadow; nothing changes', async () => {
+  it('an intern or senior accountant clicking Start (an older card) is told to use Shadow; nothing changes', async () => {
     const rows: NotificationRow[] = [
       { kind: 'ticket', ref_id: 't1', client_id: 'c1', channel_id: '19:chan', activity_id: 'act-9', sent_at: '', action: null, action_by: null, action_at: null },
     ]
-    for (const email of ['asha@x.in', 'ravi@x.in']) {
-      for (const action of ['start', 'close', 'not_ticket'] as const) {
+    for (const email of ['asha@x.in', 'ravi@x.in', 'radha@x.in']) {
+      for (const action of ['start'] as const) {
         for (const [kind, ref] of [['ticket', 't1'], ['reminder', R1], ['escalation', E1]] as const) {
           const s = setup({ email, rows })
           const r = await handleActivity(click({ action, ticketId: 't1', kind, ref }), s.deps)
@@ -467,10 +471,34 @@ describe('card actions', () => {
     expect(s.recorded).toHaveLength(0)
   })
 
-  it('close: another accountant gets the same answer for a real and a missing ticket (existence is not revealed)', async () => {
-    const s = setup({ email: 'ravi@x.in' })
-    expect(body(await handleActivity(click({ action: 'close', ticketId: 't1', kind: 'ticket', ref: 't1' }), s.deps)).value).toBe(USE_SHADOW)
-    expect(body(await handleActivity(click({ action: 'close', ticketId: 'nope', kind: 'ticket', ref: 'nope' }), s.deps)).value).toBe(USE_SHADOW)
+  it("close and not_ticket work for the client's intern and senior accountant, on every card, with their name", async () => {
+    for (const email of ['radha@x.in', 'asha@x.in']) {
+      for (const action of ['close', 'not_ticket'] as const) {
+        for (const [kind, ref] of [['ticket', 't1'], ['reminder', R1], ['escalation', E1]] as const) {
+          const s = setup({ email })
+          const r = await handleActivity(click({ action, ticketId: 't1', kind, ref }), s.deps)
+          expect(s.data.updateConversation).toHaveBeenCalledWith(expect.objectContaining({ email }), 't1', { status: 'closed' })
+          expect(cardText(body(r).value)).toContain(`by ${users[email].name}`)
+          expect(cardText(body(r).value)).not.toContain('Action.Execute')
+          expect(s.recorded.every((x) => x.by === email)).toBe(true)
+        }
+      }
+    }
+  })
+
+  it('close: someone from another client gets the same answer for a real and a missing ticket (existence is not revealed)', async () => {
+    for (const email of ['ravi@x.in', 'nishi@x.in']) {
+      const s = setup({ email })
+      expect(body(await handleActivity(click({ action: 'close', ticketId: 't1', kind: 'ticket', ref: 't1' }), s.deps)).value).toBe(REFUSAL)
+      expect(body(await handleActivity(click({ action: 'close', ticketId: 'nope', kind: 'ticket', ref: 'nope' }), s.deps)).value).toBe(REFUSAL)
+      expect(s.data.updateConversation).not.toHaveBeenCalled()
+      expect(s.recorded).toHaveLength(0)
+    }
+  })
+
+  it('close: a second intern pressing Close on their own copy is told it is already closed', async () => {
+    const s = setup({ email: 'radha@x.in', ticketStatus: 'closed' })
+    expect(body(await handleActivity(click({ action: 'close', ticketId: 't1', kind: 'ticket', ref: 't1' }), s.deps)).value).toBe('This ticket is already closed.')
     expect(s.data.updateConversation).not.toHaveBeenCalled()
   })
 
@@ -505,8 +533,9 @@ describe('card actions', () => {
     await handleActivity(click({ action: 'reassign', ticketId: 't1', kind: 'escalation', ref: E1, vaId: 'va-2' }), s.deps)
     await s.runDeferred()
     expect(s.sent.map((x) => x.conversationId)).toEqual(['a:ravi-1on1'])
-    // The new accountant works on it in Shadow: Open in Shadow only, no buttons.
-    expect(cardText(s.sent[0].activity)).not.toContain('Action.Execute')
+    // The new accountant can close it, but not reassign or start it.
+    expect(cardText(s.sent[0].activity)).toContain('"action":"close"')
+    expect(cardText(s.sent[0].activity)).not.toContain('"action":"start"')
     expect(cardText(s.sent[0].activity)).toContain('Open in Shadow')
   })
 
@@ -522,8 +551,7 @@ describe('card actions', () => {
     expect(s.sent[0].conversationId).toBe('19:ravi')
     const posted = s.sent[0].activity.attachments?.[0].content
     expect(cardText(posted)).toContain('New ticket: Acme Traders')
-    expect(cardText(posted)).not.toContain('Action.Execute')
-    expect((posted?.actions as { type: string; title: string }[]).map((a) => [a.type, a.title])).toEqual([['Action.OpenUrl', 'Open in Shadow']])
+    expect((posted?.actions as { type: string; title: string }[]).map((a) => a.title)).toEqual(['Close', 'Not a ticket', 'Open in Shadow'])
     expect(cardText(body(r).value)).toContain('Reassigned to Ravi')
     expect(s.recorded.map((x) => `${x.kind}:${x.ref}:${x.action}`)).toEqual([`escalation:${E1}:reassigned`, 'ticket:t1:reassigned'])
   })
@@ -769,13 +797,14 @@ describe('remembering each person 1:1 chat', () => {
     await handleActivity(base({ text: 'hi' }), s.deps)
     expect(s.store.savePersonalChat).toHaveBeenCalledWith('asha@x.in', expect.objectContaining({ conversationId: 'a:1on1', serviceUrl: SVC, name: 'Asha' }))
     expect(s.sent[0].activity.text).toBe(setupLine(users['asha@x.in']))
-    expect(s.sent[0].activity.text).toMatch(/tickets, reminders, client files and follow-ups/)
+    expect(s.sent[0].activity.text).toMatch(/interns first/)
     await s.runDeferred()
     expect(s.sent[1].activity.text).toContain('Acme filed GSTR-3B')
   })
 
-  it('an Admin is told they get escalations', () => {
-    expect(setupLine(users['admin@x.in'])).toMatch(/escalations/)
+  it('interns are told the cards come to them, and Admins that the team gets them', () => {
+    expect(setupLine(users['radha@x.in'])).toMatch(/new tickets, reminders and follow-ups/)
+    expect(setupLine(users['admin@x.in'])).toMatch(/only when a client has no Senior Accountant/)
   })
 
   it('a known chat is not saved again and gets no setup line; a changed chat is saved again quietly', async () => {
@@ -948,30 +977,18 @@ describe('closing a ticket by typing', () => {
     return s
   }
 
-  it('a senior accountant gets the ticket with only Open in Shadow (close it in Shadow), and nothing is closed', async () => {
-    const s = await typed()
-    expect(s.sent[0].activity.text).toContain('Press Close')
-    const card = s.sent[1]?.activity.attachments?.[0].content
-    expect(cardText(card)).toContain('Close in Shadow: Acme Traders')
-    expect(cardText(card)).toContain('Open the ticket in Shadow and close it there.')
-    expect(cardText(card)).toContain('GST query')
-    expect(cardText(card)).not.toContain('Close this ticket?')
-    expect(cardText(card)).not.toContain('Action.Execute')
-    const actions = (card?.actions ?? []) as { type: string; title: string }[]
-    expect(actions.map((a) => [a.type, a.title])).toEqual([['Action.OpenUrl', 'Open in Shadow']])
-    expect(s.data.updateConversation).not.toHaveBeenCalled()
-  })
-
-  it('an admin gets a Close card for the ticket and nothing is closed until it is pressed', async () => {
-    const s = await typed({ email: ADMIN })
-    const card = s.sent[1]?.activity.attachments?.[0].content
-    expect(cardText(card)).toContain('Close this ticket? Acme Traders')
-    expect(cardText(card)).toContain('GST query')
-    const actions = (card?.actions ?? []) as { type: string; data?: Record<string, unknown> }[]
-    expect(actions.filter((a) => a.type === 'Action.Execute').map((a) => a.data)).toEqual([
-      { action: 'close', ticketId: 't1', kind: 'ticket', ref: 't1' },
-    ])
-    expect(s.data.updateConversation).not.toHaveBeenCalled()
+  it('an intern, a senior accountant and an admin get a Close card, and nothing is closed until it is pressed', async () => {
+    for (const email of ['radha@x.in', 'asha@x.in', ADMIN]) {
+      const s = await typed({ email })
+      const card = s.sent[1]?.activity.attachments?.[0].content
+      expect(cardText(card)).toContain('Close this ticket? Acme Traders')
+      expect(cardText(card)).toContain('GST query')
+      const actions = (card?.actions ?? []) as { type: string; data?: Record<string, unknown> }[]
+      expect(actions.filter((a) => a.type === 'Action.Execute').map((a) => a.data)).toEqual([
+        { action: 'close', ticketId: 't1', kind: 'ticket', ref: 't1' },
+      ])
+      expect(s.data.updateConversation).not.toHaveBeenCalled()
+    }
   })
 
   it('an admin pressing Close on that card closes the ticket through the normal card action', async () => {
@@ -980,14 +997,6 @@ describe('closing a ticket by typing', () => {
     expect(s.data.updateConversation).toHaveBeenCalledWith(expect.objectContaining({ email: ADMIN }), 't1', { status: 'closed' })
     expect(body(r).type).toBe('application/vnd.microsoft.card.adaptive')
     expect(s.recorded.map((x) => `${x.kind}:${x.ref}:${x.action}`)).toEqual(['ticket:t1:closed'])
-  })
-
-  it('a senior accountant pressing Close on an older Close card is told to use Shadow; nothing is closed', async () => {
-    const s = await typed()
-    const r = await handleActivity(click({ action: 'close', ticketId: 't1', kind: 'ticket', ref: 't1' }), s.deps)
-    expect(body(r).value).toBe(USE_SHADOW)
-    expect(s.data.updateConversation).not.toHaveBeenCalled()
-    expect(s.recorded).toHaveLength(0)
   })
 
   it('no card for a ticket the user may not see, an already closed one or an unknown id: a line instead', async () => {
@@ -1022,7 +1031,7 @@ describe('closing a ticket by typing', () => {
     await handleActivity(base({ text: 'save this for Acme and close the GST ticket<br>Ravi: we will pay on Monday' }), s.deps)
     await s.runDeferred()
     expect(s.sent).toHaveLength(3)
-    expect(cardText(s.sent[1].activity.attachments?.[0].content)).toContain('Close in Shadow: Acme Traders')
+    expect(cardText(s.sent[1].activity.attachments?.[0].content)).toContain('Close this ticket? Acme Traders')
     expect(cardText(s.sent[2].activity.attachments?.[0].content)).toContain('Save to Acme Traders?')
   })
 
@@ -1232,7 +1241,7 @@ describe('card data is bound to its ticket', () => {
 })
 
 describe('ping', () => {
-  it('posts a read-only reminder (Open in Shadow only) to the accountant, keeps the escalation buttons and replies with a note', async () => {
+  it('posts a reminder (Close and Open in Shadow) to the accountant, keeps the escalation buttons and replies with a note', async () => {
     const map = emptyMap()
     map.accountants['va-1'] = { id: '19:asha', name: 'Asha tickets' }
     const s = setup({ email: 'admin@x.in', map })
@@ -1246,9 +1255,7 @@ describe('ping', () => {
     const reminder = s.sent[0].activity.attachments?.[0].content
     expect(s.sent[0].activity.text).toBe('An Admin asked you to pick this up.') // Asha's own 1:1 chat
     expect(cardText(reminder)).toContain('Client waiting')
-    expect(cardText(reminder)).not.toContain('Action.Execute')
-    expect(cardText(reminder)).not.toContain('#ping')
-    expect((reminder?.actions as { type: string; title: string }[]).map((a) => [a.type, a.title])).toEqual([['Action.OpenUrl', 'Open in Shadow']])
+    expect((reminder?.actions as { type: string; title: string }[]).map((a) => a.title)).toEqual(['Close', 'Open in Shadow'])
     expect(s.sent[1]).toMatchObject({ conversationId: 'a:1on1', activity: { text: 'Accountant pinged by Admin One' } })
   })
 

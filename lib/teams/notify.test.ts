@@ -1,15 +1,15 @@
 import { describe, expect, it, vi } from 'vitest'
 
 // Cards are stubbed so these tests check routing, dedup and timing only (cards.ts has its own tests).
-// The stubs keep readOnly, so the tests can check which cards go out with Open in Shadow only.
+// The stubs keep team, so the tests can check which cards go out with the team's buttons.
 vi.mock('./cards', () => ({
-  ticketCard: (t: { id: string }, o: { readOnly?: boolean }) => ({
+  ticketCard: (t: { id: string }, o: { team?: boolean }) => ({
     type: 'AdaptiveCard',
     version: '1.5',
     body: [],
     kind: 'ticket',
     id: t.id,
-    readOnly: o.readOnly,
+    team: o.team,
   }),
   reminderCard: (t: { id: string }, o: { waitingMinutes: number; ref: string }) => ({
     type: 'AdaptiveCard',
@@ -27,15 +27,6 @@ vi.mock('./cards', () => ({
     id: t.id,
     ...o,
   }),
-  filesCard: (o: { clientId: string; files: { name: string; caption?: string | null }[] }) => ({
-    type: 'AdaptiveCard',
-    version: '1.5',
-    body: [],
-    kind: 'files',
-    clientId: o.clientId,
-    files: o.files.map((f) => f.name),
-    captions: o.files.map((f) => f.caption ?? null),
-  }),
   cardAttachment: (card: unknown) => ({
     type: 'message',
     attachments: [{ contentType: 'application/vnd.microsoft.card.adaptive', content: card }],
@@ -45,12 +36,6 @@ vi.mock('./connector', () => ({ defaultConnector: () => null }))
 vi.mock('./store', () => ({
   supabaseTeamsStore: () => {
     throw new Error('real store must not be used in tests')
-  },
-}))
-vi.mock('@/lib/team', async (importActual) => ({
-  ...(await importActual<typeof import('@/lib/team')>()),
-  getTeamNumbers: async () => {
-    throw new Error('team numbers must be injected in tests')
   },
 }))
 
@@ -75,7 +60,6 @@ import {
   type ClosedTicketCard,
   type NotifyReads,
   type PilotClient,
-  type UploadForNotify,
 } from './notify-store'
 import type { AppUser } from '@/lib/auth/types'
 import type {
@@ -125,18 +109,6 @@ function ticket(p: Partial<TicketForCard> & { id: string }): TicketForCard {
   }
 }
 
-function upload(p: Partial<UploadForNotify> & { uploadId: string }): UploadForNotify {
-  return {
-    clientId: 'c1',
-    clientName: 'Acme',
-    fileName: `${p.uploadId}.pdf`,
-    uploadedAt: ist('2026-11-16T11:45:00'),
-    senderPhone: '9800000001',
-    caption: null,
-    ...p,
-  }
-}
-
 /** A message our team sent in a client's group. processed: the council has read it (conversationId is its ticket, or null). */
 type TeamMessage = { clientId: string; at: string; conversationId: string | null; processed: boolean }
 
@@ -144,7 +116,6 @@ type TeamMessage = { clientId: string; at: string; conversationId: string | null
 function fakeReads(o: {
   tickets?: TicketForCard[]
   created?: Record<string, string>
-  uploads?: UploadForNotify[]
   team?: TeamMessage[]
   closed?: ClosedTicketCard[]
 }): NotifyReads {
@@ -168,7 +139,6 @@ function fakeReads(o: {
           clients.some((c) => c.clientId === t.clientId) &&
           t.lastMessageAt >= f.lastMessageSince,
       ),
-    newUploads: async (ids, f) => (o.uploads ?? []).filter((u) => ids.includes(u.clientId) && u.uploadedAt >= f.uploadedSince),
     // Same rule as the SQL: a team message after the ticket's last client message, on this ticket or not read yet.
     repliedTickets: async (list) =>
       new Set(
@@ -253,7 +223,7 @@ function fakeConnector(fail: (card: Record<string, unknown>) => boolean = () => 
 }
 
 function deps(p: Partial<NotifyDeps>): NotifyDeps {
-  return { siteUrl: 'https://shadow.test', timezone: TZ, teamNumbers: new Set(['9000000009']), ...p }
+  return { siteUrl: 'https://shadow.test', timezone: TZ, ...p }
 }
 
 const run = (d: NotifyDeps, o: { write?: boolean; now?: Date } = {}) =>
@@ -400,7 +370,7 @@ describe('runTeamsNotifyJob new tickets', () => {
       deps({ reads: fakeReads({ tickets: [ticket({ id: 't1', lastMessageDirection: 'outgoing' })] }), store: fakeStore({ map }), connector }),
     )
     expect(connector.sent.map((s) => s.conversationId)).toEqual(['ch-esc'])
-    expect(connector.sent[0].card.readOnly).toBe(false) // the Admins get the buttons
+    expect(connector.sent[0].card.team).toBe(false) // the Admins get the buttons
     expect(res.written).toBe(1)
     expect(res.errors).toEqual([expect.stringMatching(/Accountant Asha \(va1\) has not opened Shadow in Teams: 1 card/)])
   })
@@ -446,8 +416,10 @@ describe('runTeamsNotifyJob 1:1 chats', () => {
   const resolveUser = async (email: string) => people[email] ?? null
   const waiting = ticket({ id: 'w1', openedAt: ist('2026-11-14T10:00:00'), lastMessageAt: ist('2026-11-16T10:00:00') })
   const created = { w1: ist('2026-11-14T10:00:00') }
+  /** No accountant on the ticket, so its cards fall back to the Admins and Engineers. */
+  const orphan = { ...waiting, vaId: null, vaName: null }
 
-  it('sends the accountant cards to their 1:1 chat and escalations to every Admin and Engineer, never to someone without access', async () => {
+  it("with no intern, tickets and escalations go to the senior accountant's 1:1 chat, never to the Admins or someone without access", async () => {
     const store = fakeStore({ chats })
     const connector = fakeConnector()
     const res = await run(
@@ -460,12 +432,11 @@ describe('runTeamsNotifyJob 1:1 chats', () => {
     )
     const to = (kind: string) => connector.sent.filter((s) => s.card.kind === kind).map((s) => s.conversationId)
     expect(to('ticket')).toEqual(['a:asha'])
-    expect(to('reminder')).toEqual(['a:asha'])
-    expect(to('escalation')).toEqual(['a:raghav', 'a:priya', 'a:eng'])
+    expect(to('reminder')).toEqual([]) // the escalation is enough: same person
+    expect(to('escalation')).toEqual(['a:asha'])
     expect(connector.sent.map((s) => s.conversationId)).not.toContain('a:gone')
     expect(connector.sent.map((s) => s.conversationId)).not.toContain('ch-esc')
-    // One claim row for the escalation, pointing at the first copy.
-    expect(store.rows.get(`escalation:w1@${ist('2026-11-16T10:00:00')}`)).toMatchObject({ channel_id: 'a:raghav' })
+    expect(store.rows.get(`escalation:w1@${ist('2026-11-16T10:00:00')}`)).toMatchObject({ channel_id: 'a:asha' })
     expect(res.errors).toEqual([])
     expect((res.details as { warnings?: string[] }).warnings).toEqual([expect.stringMatching(/gone@x\.in: no access/)])
   })
@@ -500,11 +471,11 @@ describe('runTeamsNotifyJob 1:1 chats', () => {
       connector.sent.push({ conversationId, card })
       return { id: `act-${conversationId}` }
     })
-    const res = await run(deps({ reads: fakeReads({ tickets: [waiting], created }), store, connector, resolveUser }))
+    const res = await run(deps({ reads: fakeReads({ tickets: [orphan], created }), store, connector, resolveUser }))
     const ref = `w1@${ist('2026-11-16T10:00:00')}`
     expect(store.rows.get(`escalation:${ref}`)).toMatchObject({ channel_id: 'a:priya', activity_id: 'act-a:priya' })
     expect(store.release).not.toHaveBeenCalledWith('escalation', ref)
-    expect(res.errors).toEqual([expect.stringMatching(/escalation .* copy to Raghav \(1:1\): Teams said 502/)])
+    expect(res.errors).toContainEqual(expect.stringMatching(/escalation .* copy to Raghav \(1:1\): Teams said 502/))
   })
 
   it("when the accountant's own lookup fails, their card waits for the next run: not sent to the Admins, not claimed", async () => {
@@ -532,49 +503,83 @@ describe('runTeamsNotifyJob 1:1 chats', () => {
     expect(res.processed).toBe(0)
   })
 
-  it("cards to the accountant's own 1:1 chat or channel are read-only (no Action.Execute); a fallback to the escalation chats keeps the buttons", async () => {
-    const real = await vi.importActual<typeof import('./cards')>('./cards')
-    const executes = (c: { actions?: unknown[] }) => (c.actions ?? []).filter((a) => (a as { type: string }).type === 'Action.Execute')
-    // What the real card looks like for the options notify passed to the stub.
-    const rendered = (s: Sent, t: TicketForCard) => {
-      const readOnly = s.card.readOnly as boolean | undefined
-      return s.card.kind === 'ticket'
-        ? real.ticketCard(t, { siteUrl: 'https://shadow.test', readOnly })
-        : real.reminderCard(t, { siteUrl: 'https://shadow.test', waitingMinutes: s.card.waitingMinutes as number, ref: s.card.ref as string, readOnly })
-    }
-    const fresh = ticket({ id: 'new1', lastMessageDirection: 'outgoing' })
+  const withInterns: Record<string, AppUser> = {
+    ...people,
+    'radha@x.in': { id: 'u5', email: 'radha@x.in', name: 'Radha', role: 'intern', vaId: null, clientIds: ['c1'] },
+    'sofiya@x.in': { id: 'u6', email: 'sofiya@x.in', name: 'Sofiya', role: 'intern', vaId: null, clientIds: ['c1'] },
+  }
+  const internChats: PersonalChats = { ...chats, 'radha@x.in': chat('a:radha'), 'sofiya@x.in': chat('a:sofiya') }
+  const at = (last: string) => ticket({ id: 'w1', openedAt: ist('2026-11-14T10:00:00'), lastMessageAt: ist(last) })
 
-    // Asha's 1:1 chat: new ticket and reminder are read-only; the escalation to the Admins is not built read-only.
-    const own = fakeConnector()
-    await run(deps({ reads: fakeReads({ tickets: [fresh, waiting], created }), store: fakeStore({ chats }), connector: own, resolveUser }))
-    const mine = own.sent.filter((s) => s.conversationId === 'a:asha')
-    expect(mine.map((s) => [s.card.kind, s.card.readOnly])).toEqual([
-      ['ticket', true],
-      ['reminder', true],
-    ])
-    for (const s of mine) {
-      const c = rendered(s, s.card.id === 'w1' ? waiting : fresh)
-      expect(executes(c)).toEqual([])
-      expect(c.actions).toEqual([expect.objectContaining({ type: 'Action.OpenUrl', title: 'Open in Shadow' })])
-    }
-    expect(own.sent.filter((s) => s.card.kind === 'escalation').every((s) => s.card.readOnly === undefined)).toBe(true)
+  it('interns first, then the senior: ticket and 60-minute reminder to every intern of the client, 120 minutes to the senior', async () => {
+    const store = fakeStore({ chats: internChats })
+    const connector = fakeConnector()
+    const go = (t: TicketForCard[]) =>
+      run(deps({ reads: fakeReads({ tickets: t, created }), store, connector, resolveUser: async (e) => withInterns[e] ?? null }))
+    const to = () => connector.sent.splice(0).map((s) => [s.conversationId, s.card.kind, s.card.team])
 
-    // Bala has a linked channel but no 1:1 chat: still his own route, so read-only.
-    const t = ticket({ id: 'b1', clientId: 'c2', clientName: 'Beta', vaId: 'va2', vaName: 'Bala', lastMessageDirection: 'outgoing' })
-    const channel = fakeConnector()
-    await run(deps({ reads: fakeReads({ tickets: [t] }), store: fakeStore({ chats }), connector: channel, resolveUser }))
-    expect(channel.sent.map((s) => [s.conversationId, s.card.readOnly])).toEqual([['ch-va2', true]])
-    expect(executes(rendered(channel.sent[0], t))).toEqual([])
+    await go([ticket({ id: 'new1', lastMessageDirection: 'outgoing' })])
+    expect(to()).toEqual([['a:radha', 'ticket', true], ['a:sofiya', 'ticket', true]])
+    await go([at('2026-11-16T10:50:00')]) // 70 minutes
+    expect(to()).toEqual([['a:radha', 'reminder', true], ['a:sofiya', 'reminder', true]])
+    // The same wait an hour later: only the senior hears, once.
+    const later = { ...deps({ reads: fakeReads({ tickets: [at('2026-11-16T10:50:00')], created }), store, connector, resolveUser: async (e) => withInterns[e] ?? null }) }
+    const res = await run(later, { now: new Date(NOW.getTime() + 60 * 60_000) })
+    expect(to()).toEqual([['a:asha', 'escalation', true]])
+    expect(res.errors).toEqual([])
+    await run(later, { now: new Date(NOW.getTime() + 65 * 60_000) })
+    expect(to()).toEqual([])
+  })
 
-    // No route of his own: the ticket card falls back to the Admins and Engineers with its buttons.
-    const fallback = fakeConnector()
-    await run(deps({ reads: fakeReads({ tickets: [t] }), store: fakeStore({ chats, map: null }), connector: fallback, resolveUser }))
-    expect(fallback.sent.map((s) => [s.conversationId, s.card.readOnly])).toEqual([
-      ['a:raghav', false],
-      ['a:priya', false],
-      ['a:eng', false],
-    ])
-    expect(executes(rendered(fallback.sent[0], t)).map((a) => (a as { title: string }).title)).toEqual(['Start', 'Close', 'Not a ticket'])
+  it('first seen after 120 minutes with an intern: the intern gets the reminder and the senior the escalation', async () => {
+    const connector = fakeConnector()
+    await run(deps({ reads: fakeReads({ tickets: [waiting], created }), store: fakeStore({ chats: internChats }), connector, resolveUser: async (e) => withInterns[e] ?? null }))
+    expect(connector.sent.map((s) => [s.conversationId, s.card.kind]).sort()).toEqual([['a:asha', 'escalation'], ['a:radha', 'reminder'], ['a:sofiya', 'reminder']])
+  })
+
+  it('a failed intern lookup: the ticket and the reminder wait (not sent to the senior), and the next run tells the intern', async () => {
+    const connector = fakeConnector()
+    const store = fakeStore({ chats: internChats })
+    let down = true
+    const go = () =>
+      run(
+        deps({
+          reads: fakeReads({ tickets: [ticket({ id: 'n1', lastMessageDirection: 'outgoing' }), at('2026-11-16T10:50:00')], created }),
+          store,
+          connector,
+          resolveUser: async (e) => {
+            if (down && (e === 'radha@x.in' || e === 'sofiya@x.in')) throw new Error('settings down')
+            return withInterns[e] ?? null
+          },
+        }),
+      )
+    await go()
+    expect(connector.sent).toEqual([])
+    down = false
+    await go()
+    expect(connector.sent.map((s) => `${s.conversationId} ${s.card.kind}`).sort()).toEqual(['a:radha reminder', 'a:radha ticket', 'a:sofiya reminder', 'a:sofiya ticket'])
+  })
+
+  it('an intern who has not opened Shadow, or has another client, gets nothing: the senior does', async () => {
+    const connector = fakeConnector()
+    const only: Record<string, AppUser> = { ...withInterns, 'radha@x.in': { ...withInterns['radha@x.in'], clientIds: ['c2'] } }
+    const res = await run(
+      deps({
+        reads: fakeReads({ tickets: [ticket({ id: 'n1', lastMessageDirection: 'outgoing' })] }),
+        store: fakeStore({ chats: { ...chats, 'radha@x.in': chat('a:radha') } }),
+        connector,
+        resolveUser: async (e) => only[e] ?? null,
+      }),
+    )
+    expect(connector.sent.map((s) => s.conversationId)).toEqual(['a:asha'])
+    expect(res.errors).toEqual([])
+  })
+
+  it('the Admins get a card only when the client has no accountant to reach, with the full buttons', async () => {
+    const connector = fakeConnector()
+    await run(deps({ reads: fakeReads({ tickets: [orphan], created }), store: fakeStore({ chats }), connector, resolveUser }))
+    expect(new Set(connector.sent.map((s) => s.conversationId))).toEqual(new Set(['a:raghav', 'a:priya', 'a:eng']))
+    expect(connector.sent.every((s) => s.card.team === false)).toBe(true)
   })
 
   it('a lookup failure skips that person with a warning and the rest still get cards', async () => {
@@ -583,7 +588,7 @@ describe('runTeamsNotifyJob 1:1 chats', () => {
       if (email === 'raghav@x.in') throw new Error('auth down')
       return people[email] ?? null
     }
-    const res = await run(deps({ reads: fakeReads({ tickets: [waiting], created }), store: fakeStore({ chats }), connector, resolveUser: flaky }))
+    const res = await run(deps({ reads: fakeReads({ tickets: [orphan], created }), store: fakeStore({ chats }), connector, resolveUser: flaky }))
     expect(connector.sent.filter((s) => s.card.kind === 'escalation').map((s) => s.conversationId)).toEqual(['a:priya', 'a:eng'])
     expect((res.details as { warnings: string[] }).warnings.join('\n')).toMatch(/raghav@x\.in: lookup failed \(auth down\)/)
   })
@@ -612,7 +617,7 @@ describe('runTeamsNotifyJob waiting tickets', () => {
     const res = await run(deps({ reads: fakeReads({ tickets: [waitingTicket('2026-11-16T11:00:00')], created }), store, connector }))
     const ref = `w1@${ist('2026-11-16T11:00:00')}`
     expect(connector.sent).toEqual([
-      { conversationId: 'ch-va1', card: expect.objectContaining({ kind: 'reminder', waitingMinutes: 60, ref, readOnly: true }) },
+      { conversationId: 'ch-va1', card: expect.objectContaining({ kind: 'reminder', waitingMinutes: 60, ref, team: true }) },
     ])
     expect(store.rows.has(`reminder:${ref}`)).toBe(true)
     expect(res.written).toBe(1)
@@ -621,15 +626,16 @@ describe('runTeamsNotifyJob waiting tickets', () => {
     expect(connector.sent).toHaveLength(1)
   })
 
-  it('an escalation to Escalations at 120 business minutes, with the accountant list', async () => {
+  it('an escalation to the accountant at 120 business minutes', async () => {
     const connector = fakeConnector()
     await run(deps({ reads: fakeReads({ tickets: [waitingTicket('2026-11-16T10:00:00')], created }), store: fakeStore(), connector }))
     const esc = connector.sent.find((s) => s.card.kind === 'escalation')
     expect(esc).toMatchObject({
-      conversationId: 'ch-esc',
-      card: { waitingMinutes: 120, accountants: [{ vaId: 'va1', name: 'Asha' }, { vaId: 'va2', name: 'Bala' }] },
+      conversationId: 'ch-va1',
+      card: { team: true, waitingMinutes: 120, accountants: [{ vaId: 'va1', name: 'Asha' }, { vaId: 'va2', name: 'Bala' }] },
     })
-    expect(connector.sent.find((s) => s.card.kind === 'reminder')?.conversationId).toBe('ch-va1')
+    // No intern: the reminder would reach the same person, so only the escalation goes out.
+    expect(connector.sent).toHaveLength(1)
   })
 
   it('no reminder when the team replied on this ticket, or replied and the council has not read it yet (KRRD 20 Nov)', async () => {
@@ -655,7 +661,7 @@ describe('runTeamsNotifyJob waiting tickets', () => {
     for (const m of team) {
       const connector = fakeConnector()
       await run(deps({ reads: fakeReads({ tickets: [waitingTicket('2026-11-16T10:00:00')], created, team: [m] }), store: fakeStore(), connector }))
-      expect(connector.sent.map((x) => (x.card as { kind?: string }).kind).sort()).toEqual(['escalation', 'reminder'])
+      expect(connector.sent.map((x) => (x.card as { kind?: string }).kind)).toEqual(['escalation'])
     }
   })
 
@@ -754,12 +760,12 @@ describe('runTeamsNotifyJob waiting tickets', () => {
   it('a ping does not count as handled', async () => {
     const store = fakeStore({
       rows: [
-        row({ kind: 'escalation', ref_id: ref10, channel_id: 'ch-esc', action: 'pinged', action_by: 'admin@x.in', action_at: ist('2026-11-16T11:30:00') }),
+        row({ kind: 'reminder', ref_id: ref10, channel_id: 'ch-va1', action: 'pinged', action_by: 'admin@x.in', action_at: ist('2026-11-16T11:30:00') }),
       ],
     })
     const connector = fakeConnector()
     await run(deps({ reads: fakeReads({ tickets: [waitingTicket('2026-11-16T10:00:00')], created }), store, connector }))
-    expect(connector.sent.map((s) => s.card.kind)).toEqual(['reminder'])
+    expect(connector.sent.map((s) => s.card.kind)).toEqual(['escalation'])
   })
 
   it('a Start on an earlier waiting period (older ref) does not stop this one', async () => {
@@ -769,7 +775,7 @@ describe('runTeamsNotifyJob waiting tickets', () => {
     })
     const connector = fakeConnector()
     await run(deps({ reads: fakeReads({ tickets: [waitingTicket('2026-11-16T10:00:00')], created }), store, connector }))
-    expect(connector.sent.map((s) => s.card.kind).sort()).toEqual(['escalation', 'reminder'])
+    expect(connector.sent.map((s) => s.card.kind)).toEqual(['escalation'])
   })
 })
 
@@ -843,13 +849,6 @@ describe('runTeamsNotifyJob lost claims (activity_id null)', () => {
     )
     expect(store.released).toEqual([])
     expect(res.details).toMatchObject({ cards: [expect.objectContaining({ ref: 't1', status: 'would_send', retry: true })] })
-  })
-
-  it('a lost files claim is not retried', async () => {
-    const store = fakeStore({ rows: [lost('files', 'u1', 30)] })
-    const connector = fakeConnector()
-    await run(deps({ reads: fakeReads({ uploads: [upload({ uploadId: 'u1' })] }), store, connector }))
-    expect(connector.sent).toEqual([])
   })
 })
 
@@ -927,56 +926,13 @@ describe('runTeamsNotifyJob row limits', () => {
   })
 })
 
-describe('runTeamsNotifyJob files', () => {
-  it('one card per client, client files only, each upload sent once', async () => {
-    const uploads = [
-      upload({ uploadId: 'u1' }),
-      upload({ uploadId: 'u2', senderPhone: '+91 90000 00009' }), // team number
-      upload({ uploadId: 'u3', senderPhone: null }),
-      upload({ uploadId: 'u4', clientId: 'c2', clientName: 'Beta' }),
-      upload({ uploadId: 'old', uploadedAt: ist('2026-11-16T09:00:00') }), // older than 2 h
-    ]
-    const store = fakeStore()
-    const connector = fakeConnector()
-    const d = deps({ reads: fakeReads({ uploads }), store, connector })
-    const res = await run(d)
-    expect(connector.sent).toEqual([
-      { conversationId: 'ch-va1', card: expect.objectContaining({ kind: 'files', clientId: 'c1', files: ['u1.pdf', 'u3.pdf'] }) },
-      { conversationId: 'ch-va2', card: expect.objectContaining({ kind: 'files', clientId: 'c2', files: ['u4.pdf'] }) },
-    ])
-    expect(res.written).toBe(2)
-    expect([...store.rows.keys()].sort()).toEqual(['files:u1', 'files:u3', 'files:u4'])
-    expect(store.rows.get('files:u1')?.activity_id).toBe('act-1')
-    await run(d)
-    expect(connector.sent).toHaveLength(2)
-  })
-
-  it('passes the text typed under each file to the files card', async () => {
-    const uploads = [upload({ uploadId: 'u1', caption: 'October bill, please book it' }), upload({ uploadId: 'u2' })]
-    const connector = fakeConnector()
-    await run(deps({ reads: fakeReads({ uploads }), store: fakeStore(), connector }))
-    expect(connector.sent).toEqual([
-      { conversationId: 'ch-va1', card: expect.objectContaining({ files: ['u1.pdf', 'u2.pdf'], captions: ['October bill, please book it', null] }) },
-    ])
-  })
-
-  it('a files card holds only the uploads this run claimed', async () => {
-    const store = fakeStore()
-    const realClaim = store.claim
-    store.claim = vi.fn(async (r) => (r.ref_id === 'u1' ? false : realClaim(r)))
-    const connector = fakeConnector()
-    await run(deps({ reads: fakeReads({ uploads: [upload({ uploadId: 'u1' }), upload({ uploadId: 'u3' })] }), store, connector }))
-    expect(connector.sent[0].card.files).toEqual(['u3.pdf'])
-  })
-})
-
 describe('runTeamsNotifyJob modes and limits', () => {
   it('dry run claims nothing, sends nothing and lists every card', async () => {
     const store = fakeStore()
     const connector = fakeConnector()
     const res = await run(
       deps({
-        reads: fakeReads({ tickets: [ticket({ id: 't1', lastMessageDirection: 'outgoing' })], uploads: [upload({ uploadId: 'u1' })] }),
+        reads: fakeReads({ tickets: [ticket({ id: 't1', lastMessageDirection: 'outgoing' })] }),
         store,
         connector,
       }),
@@ -988,7 +944,6 @@ describe('runTeamsNotifyJob modes and limits', () => {
     expect(res.details).toMatchObject({
       cards: [
         { kind: 'ticket', ref: 't1', channel: 'Asha', client: 'Acme', status: 'would_send' },
-        { kind: 'files', ref: 'u1', channel: 'Asha', client: 'Acme', status: 'would_send' },
       ],
     })
   })
