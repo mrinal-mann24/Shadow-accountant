@@ -89,4 +89,6 @@ export type TouchesEnabled = {
   enabledAt: string
   /** When client nudges start for the same groups (asks before it never get one). Missing or bad: nudges are off. */
   nudgesFrom?: string
+  /** Limits client nudges to these of clientIds (nudgeClientIds). Missing: all of them. Touches ignore it. */
+  nudgesClientIds?: string[]
 }

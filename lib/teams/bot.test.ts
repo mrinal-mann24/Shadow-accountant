@@ -287,6 +287,8 @@ function setup(
     ask,
     data,
     followUps,
+    // Approval card clicks are tested in approval-cards.test.ts.
+    approvals: { approve: vi.fn(), received: vi.fn() },
     siteUrl: SITE,
     tenantId: TENANT,
     now: o.now ?? (() => NOW),

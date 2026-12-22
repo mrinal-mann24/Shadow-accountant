@@ -1,9 +1,11 @@
 import { after } from 'next/server'
 import { askShadow } from '@/lib/agent/ask'
 import {
+  approveReminder,
   createIssue,
   followUpAction,
   listIssues,
+  markReminderReceived,
   reassignTicket,
   saveClientTranscript,
   setFollowUpReminder,
@@ -57,6 +59,7 @@ export async function POST(req: Request): Promise<Response> {
       ask: askShadow,
       data: { updateConversation, ticketForUser, reassignTicket },
       followUps: { action: followUpAction, remind: setFollowUpReminder },
+      approvals: { approve: approveReminder, received: markReminderReceived },
       chat: supabaseTeamsChatStore,
       saveTranscript: saveClientTranscript,
       issues: { create: createIssue, list: listIssues, notify: (issue, at) => notifyIssue(issue, entriesAt(issue, at)) },

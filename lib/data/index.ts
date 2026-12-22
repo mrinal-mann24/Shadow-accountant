@@ -10,6 +10,17 @@ export { listDocuments, listMeetings } from './documents'
 export { getTimeline, listRecentActivity } from './timeline'
 export { getTeamOverview, getSystemHealth, getCouncilUsage, retryProcessing } from './admin'
 export { listFollowUps, listDueFollowUps, followUpAction, followUpReminderInfo, setFollowUpReminder } from './followups'
+export {
+  approveReminder,
+  markReminderReceived,
+  openReminderApproval,
+  APPROVAL_NOT_FOUND,
+  APPROVAL_NOT_SAVED,
+  followUpActionInReminder,
+  moveReminderDate,
+  type ApprovalAnswer,
+  type OpenReminderApproval,
+} from './reminder-approvals'
 export { saveClientTranscript } from './transcripts'
 export { getClientScope, changeClientScope, SCOPE_EDIT_ROLES } from './client-scope'
 export { getPaymentDue } from './payment-due'

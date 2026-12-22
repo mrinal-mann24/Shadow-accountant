@@ -105,14 +105,24 @@ export function parseEnabled(value: string | null | undefined): TouchesEnabled |
     return null
   }
   if (!isRecord(raw)) return null
-  const { clientIds, enabledAt, nudgesFrom } = raw
+  const { clientIds, enabledAt, nudgesFrom, nudgesClientIds } = raw
   if (!Array.isArray(clientIds)) return null
   if (!clientIds.every((id): id is string => typeof id === 'string' && UUID.test(id))) return null
   if (!isValidTime(enabledAt)) return null
   const out: TouchesEnabled = { clientIds: [...new Set(clientIds)], enabledAt }
   // Optional and separate: a bad value only turns nudges off, never touches.
   if (isValidTime(nudgesFrom)) out.nudgesFrom = nudgesFrom
+  if (nudgesClientIds !== undefined) {
+    const valid = Array.isArray(nudgesClientIds) && nudgesClientIds.every((id): id is string => typeof id === 'string' && UUID.test(id))
+    out.nudgesClientIds = valid ? [...new Set(nudgesClientIds)] : []
+  }
   return out
+}
+
+/** The clients that may get nudges: clientIds, limited to nudgesClientIds when it is set. */
+export function nudgeClientIds(enabled: TouchesEnabled): string[] {
+  const only = enabled.nudgesClientIds
+  return only ? enabled.clientIds.filter((id) => only.includes(id)) : enabled.clientIds
 }
 
 /**

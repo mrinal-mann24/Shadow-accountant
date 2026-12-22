@@ -13,6 +13,9 @@ import { siteUrl as defaultSiteUrl } from '@/lib/teams/env'
 import { supabaseTeamsStore } from '@/lib/teams/store'
 import { isReceiptAck, mentionsItem } from '@/lib/touches/nudge-plan'
 import { isAutoTouchText } from '@/lib/touches/templates'
+import { lastCardAsk } from '@/lib/touches/nudge-approval'
+import { supabaseNudgeStore } from '@/lib/touches/nudge-store'
+import { nudgesMode } from '@/lib/touches/reminder-check'
 import type { DeliveryTarget, NotificationKind, ResolveUser, TeamsConnector, TeamsStore } from '@/lib/teams/types'
 import { defaultDocumentDue, isBusinessDay, istDate, resolveDue } from './dates'
 import { createFollowUpAI } from './extract'
@@ -105,6 +108,8 @@ export type FollowUpsDeps = {
   siteUrl?: string
   teamNumbers?: Set<string>
   timezone?: string
+  /** Documents the team got a reminder approval card for: follow-up id to when (default: approvalAsks). */
+  approvalAsks?: () => Promise<Map<string, string>>
   /** Clock for the time budget (ms). Defaults to Date.now. */
   clock?: () => number
 }
@@ -718,6 +723,38 @@ function planTask(row: Candidate, status: FollowUpRow['status'], nowMs: number, 
   }
 }
 
+/** From the nudges ledger. Empty when reminders are off: nobody is asked then, so every chase card is needed. */
+async function approvalAsks(): Promise<Map<string, string>> {
+  const mode = nudgesMode()
+  if (mode === 'off') return new Map()
+  const { ledger, readable } = await supabaseNudgeStore().ledger()
+  // The nudges job asks nobody while its ledger is damaged.
+  if (!readable) throw new Error('settings nudges_sent could not be read whole')
+  return lastCardAsk(ledger, mode)
+}
+
+/**
+ * Drops the chase cards of documents the team was asked about in a reminder approval card within the usual rest between
+ * two chases, so nobody gets both (specs/followup-approval.md). Nothing is recorded: once those cards stop, the chase
+ * goes out. When the asks cannot be read every chase goes out: a second card is better than a document nobody hears about.
+ */
+async function withoutAskedChases(tasks: Task[], deps: FollowUpsDeps, nowMs: number, tz: string, notes: string[]): Promise<{ tasks: Task[]; asked: string[] }> {
+  const isChase = (t: Task) => t.cards.some((c) => c.what === 'chase')
+  if (!tasks.some(isChase)) return { tasks, asked: [] }
+  let asks: Map<string, string>
+  try {
+    asks = await (deps.approvalAsks ?? approvalAsks)()
+  } catch (e) {
+    notes.push(`Reminder approvals could not be read, chase cards go out as usual: ${message(e)}`)
+    return { tasks, asked: [] }
+  }
+  const asked = tasks.filter((t) => {
+    const at = asks.get(t.row.id)
+    return isChase(t) && at !== undefined && businessMinutesBetween(new Date(at), new Date(nowMs), tz) < CHASE_EVERY_BUSINESS_MINUTES
+  })
+  return { tasks: tasks.filter((t) => !asked.includes(t)), asked: asked.map((t) => t.row.id) }
+}
+
 async function runAlerts(
   o: { write: boolean; now: Date },
   deps: FollowUpsDeps,
@@ -738,7 +775,7 @@ async function runAlerts(
   result.processed += candidates.length
   const missed: string[] = []
   const history: string[] = []
-  const tasks: Task[] = []
+  const planned: Task[] = []
   for (const row of candidates) {
     let status = row.status
     if (row.kind === 'promise' && status === 'open' && row.due_at && ms(row.due_at) < nowMs) {
@@ -771,10 +808,11 @@ async function runAlerts(
       continue
     }
     const task = planTask(row, status, nowMs, today, businessHours, tz)
-    if (task) tasks.push(task)
+    if (task) planned.push(task)
   }
+  const { tasks, asked } = await withoutAskedChases(planned, deps, nowMs, tz, notes)
 
-  const summary: Record<string, unknown> = { candidates: candidates.length, missed, history: history.length, businessHours }
+  const summary: Record<string, unknown> = { candidates: candidates.length, missed, history: history.length, businessHours, askedInApproval: asked }
   if (!tasks.length) return { alerts: { ...summary, cards: [] } }
 
   const teamsStore = deps.teamsStore ?? supabaseTeamsStore()

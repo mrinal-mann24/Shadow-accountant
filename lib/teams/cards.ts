@@ -5,6 +5,8 @@
 import { z } from 'zod'
 import { maskCredentials, maskTaxIds } from '@/lib/ai/redact'
 import { isTag, TAG_LABELS } from '@/components/accountant/ticket-intent'
+import { approvalOver, type NotSentReason } from '@/lib/touches/nudge-approval'
+import type { ApprovalView } from '@/lib/touches/nudge-job'
 import type { FollowUpAction, FollowUpCardData, FollowUpView } from '@/lib/followups/types'
 import { ROLE_LABELS } from '@/lib/auth/types'
 import {
@@ -332,7 +334,8 @@ export function helpCard(o: { siteUrl: string }): AdaptiveCard {
       text(
         'I send you everything here, in this chat: new tickets, reminders when a client is waiting, client files and ' +
           'follow-ups for your clients (Senior Accountants), and escalations (Admins). Senior Accountants open each ' +
-          'card in Shadow to work on it; Admins can also reassign, ping or close from the card.',
+          'card in Shadow to work on it; Admins can also reassign, ping or close from the card. Before a client gets a ' +
+          'reminder for a document, I ask the Senior Accountant and interns first: nothing goes out until one of you approves.',
       ),
       text('In this chat', { weight: 'Bolder', spacing: 'Medium' }),
       facts([
@@ -759,7 +762,7 @@ export function remindCard(v: RemindCardView, o: { siteUrl: string; handled?: Re
     return card(body, [open])
   }
   body.push(
-    text('Shadow sends the client a WhatsApp reminder at this time, then one more 24 hours later if nothing comes (at most 2 per document). Nothing is set until you press Set reminder.', {
+    text('At this time Shadow asks the team to approve a WhatsApp reminder to the client, and again 24 hours later if nothing comes (at most 2 per document, one question a day for each client). Nothing is set until you press Set reminder.', {
       isSubtle: true,
       size: 'Small',
     }),
@@ -793,6 +796,114 @@ export type RemindCardData = z.infer<typeof remindSchema>['action']['data']
 /** The data of a Set reminder card click, or null for anything else. */
 export function parseRemindAction(value: unknown): RemindCardData | null {
   const r = remindSchema.safeParse(value)
+  return r.success ? r.data.action.data : null
+}
+
+// ---------------------------------------------------------------- approval of a client reminder (specs/followup-approval.md)
+
+export const APPROVAL_VERB = 'nudge_approval'
+/**
+ * Text shown exactly as it is: a TextRun has no markdown, so nothing is escaped, masked or cut. Only for the reminder's
+ * own words, which are what the client gets (checked by isValidPhrase before anyone is asked).
+ */
+function exact(value: string) {
+  return { type: 'RichTextBlock', inlines: [{ type: 'TextRun', text: value }] }
+}
+
+const NOT_SENT: Record<NotSentReason, string> = {
+  all_received: 'everything was already received.',
+  client_replied: 'the client replied.',
+  team_chased: 'the team already followed up.',
+  follow_up_closed: 'a document request was closed.',
+  already_messaged: 'the client already got a reminder today.',
+  no_longer_due: 'it is no longer due.',
+  expired: 'nobody approved it before 6:30 pm, or it was too late to send. Shadow asks again the next office day if it is still due.',
+  send_failed: 'WhatsApp did not accept it. Please message the client yourself.',
+  unconfirmed: 'Shadow could not confirm that it went out. Please check the WhatsApp group.',
+}
+
+/** In the trial nothing was tried on WhatsApp, so nobody is told to check it or to write to the client. */
+const NOT_SENT_TRIAL: Partial<Record<NotSentReason, string>> = {
+  send_failed: 'the trial note could not be posted in Teams. Nothing went to the client.',
+  unconfirmed: 'Shadow could not confirm the trial note. Nothing went to the client.',
+}
+
+/**
+ * "Send this reminder to <client>?" with the exact WhatsApp message, Approve and send, and Already received for each
+ * document (numbered when there are more, so long names cannot be mixed up). Always shows the approval's current state; the buttons go once it is over. `note`: one line about the click.
+ */
+export function approvalCard(v: ApprovalView, o: { siteUrl: string; now: Date; note?: string }): AdaptiveCard {
+  const a = v.approval
+  const client = safe(v.clientName, MAX_TITLE) || 'the client'
+  const trial = a.mode === 'shadow'
+  const over = approvalOver(a, o.now)
+  const by = a.approvedBy ? clip(plainText(a.approvedBy.name || 'someone'), 80) : ''
+  const at = formatIst(a.approvedAt)
+  const approved = by ? `Approved by ${by}${at ? `, ${at}` : ''}.` : ''
+  const state = (value: string) => text(value, { weight: 'Bolder', separator: true, spacing: 'Medium' })
+
+  const waiting = a.status === 'waiting' && !over
+  const body: unknown[] = [heading(waiting ? `Send this reminder to ${client}?` : `Reminder to ${client}`)]
+  if (trial) body.push(text('Trial: nothing goes to the client.', { isSubtle: true }))
+  if (a.reason !== 'all_received') body.push(exact(a.text))
+  if (a.received.length) {
+    const names = [...new Set(a.received.map((r) => clip(plainText(r.by.name || 'someone'), 80)))].join(', ')
+    body.push(text(`Already received: ${a.received.length === 1 ? '1 document' : `${a.received.length} documents`}, marked by ${names}.`, { isSubtle: true }))
+  }
+
+  if (a.status === 'sent') body.push(state(`${trial ? 'Trial done: Shadow would have sent this.' : 'Sent to the client.'} ${approved}`.trim()))
+  else if (a.status === 'sending') body.push(state(`Sending. ${approved}`.trim()))
+  else if (over) {
+    const reason = a.reason ?? 'expired'
+    body.push(state(`Not sent: ${(trial && NOT_SENT_TRIAL[reason]) || NOT_SENT[reason]}`))
+  }
+  else if (a.status === 'approved') body.push(state(`${approved} Shadow checks once more, then ${trial ? 'posts a trial note here' : 'sends it'} in about 5 minutes.`))
+  else body.push(text('Nothing is sent until someone approves. The question closes at 6:30 pm today.', { isSubtle: true, size: 'Small' }))
+  if (o.note) body.push(text(safe(o.note, 300), { weight: 'Bolder' }))
+
+  const button = (title: string, data: ApprovalCardData, extra: Record<string, unknown> = {}) => ({
+    type: 'Action.Execute',
+    title,
+    verb: APPROVAL_VERB,
+    data,
+    ...extra,
+  })
+  const actions: unknown[] = []
+  if (waiting) actions.push(button('Approve and send', { action: 'approve', id: v.id, rev: a.rev }, { style: 'positive' }))
+  if (!over && a.status !== 'sending') {
+    const received = (title: string, followUpId: string) => button(title, { action: 'received', id: v.id, followUpId })
+    if (a.items.length === 1) actions.push(received('Already received', a.items[0].followUpId))
+    else {
+      const same = (phrase: string) => a.items.filter((x) => x.phrase === phrase).length > 1
+      a.items.forEach((x, i) => {
+        body.push(exact(`${i + 1}. ${x.phrase}`))
+        if (!same(x.phrase)) actions.push(received(`Received: ${i + 1}`, x.followUpId))
+      })
+      // Nobody can tell these apart here, and a guess would close the wrong request.
+      if (a.items.some((x) => same(x.phrase))) {
+        body.push(text('Some documents have the same name here. To mark one of them received, open Shadow.', { isSubtle: true, size: 'Small' }))
+      }
+    }
+  }
+  return card(body, [...actions, openUrl('Open in Shadow', followUpsUrl(o.siteUrl, a.clientId))])
+}
+
+const approvalSchema = z.object({
+  action: z.object({
+    type: z.literal('Action.Execute'),
+    verb: z.literal(APPROVAL_VERB),
+    data: z.discriminatedUnion('action', [
+      z.object({ action: z.literal('approve'), id, rev: z.number().int().min(1) }),
+      z.object({ action: z.literal('received'), id, followUpId: id }),
+    ]),
+  }),
+})
+
+export type ApprovalCardData = z.infer<typeof approvalSchema>['action']['data']
+
+/** The data of an approval card click, or null for anything else. */
+export function parseApprovalAction(value: unknown): ApprovalCardData | null {
+  const r = approvalSchema.safeParse(value)
   return r.success ? r.data.action.data : null
 }
 

@@ -9,7 +9,11 @@ vi.mock('@/lib/supabase/admin', () => ({ createAdminSupabase: () => state.db }))
 
 import { followUpAction, followUpReminderInfo, listDueFollowUps, listFollowUps, setFollowUpReminder } from './index'
 import { isHistoryItem } from './followups'
-import { CLIENT_NOT_ON_REMINDERS, REMINDERS_OFF, REMINDERS_USED_UP, SENSITIVE_NO_REMINDER } from '@/lib/touches/reminder-check'
+import { istDate } from '@/lib/followups/dates'
+import { askApproval } from '@/lib/touches/nudge-approval'
+import { serialiseNudgeLedger } from '@/lib/touches/nudge-ledger'
+import { emptyNudgeLedger } from '@/lib/touches/nudge-plan'
+import { ASKED_TODAY, CLIENT_NOT_ON_REMINDERS, REMINDERS_OFF, REMINDERS_USED_UP, SENSITIVE_NO_REMINDER } from '@/lib/touches/reminder-check'
 
 const asha: AppUser = { id: 'u1', email: 'asha@example.com', name: 'Asha', role: 'senior_accountant', vaId: 'va1' }
 const admin: AppUser = { id: 'u2', email: 'admin@example.com', name: 'Admin', role: 'admin', vaId: null }
@@ -329,6 +333,17 @@ describe('setFollowUpReminder and followUpReminderInfo (Shadow must be able to s
     vi.stubEnv('NUDGES_MODE', 'off')
     await expect(setFollowUpReminder(asha, 'p-doc', '2026-11-19', '11:00', NOW)).rejects.toThrow(REMINDERS_OFF)
     expect(updates()).toHaveLength(0)
+  })
+
+  it('refuses a time later today once Shadow asked about the client today; tomorrow is fine', async () => {
+    seed()
+    const askedAt = new Date(NOW.getTime() - 60_000)
+    const ledger = askApproval(emptyNudgeLedger(), 'ap1', { clientId: PILOT, mode: 'live', since: '2026-11-16T06:00:00.000Z', items: [{ followUpId: 'other', n: 1, phrase: 'the invoices' }] }, askedAt)
+    fake.tables.settings.find((r) => r.key === 'nudges_sent')!.value = serialiseNudgeLedger(ledger)
+    await expect(setFollowUpReminder(asha, 'p-doc', istDate(NOW.toISOString()), '18:00', NOW)).rejects.toThrow(ASKED_TODAY)
+    expect(updates()).toHaveLength(0)
+    await setFollowUpReminder(asha, 'p-doc', '2026-11-19', '11:00', NOW)
+    expect(updates()).toHaveLength(1)
   })
 
   it('followUpReminderInfo tells the bot whether Shadow can remind, scoped to the user', async () => {

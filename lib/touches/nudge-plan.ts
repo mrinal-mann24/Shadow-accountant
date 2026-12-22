@@ -5,6 +5,7 @@
 // intern and senior are alerted.
 
 import { isOfficeHours, OFFICE_OPEN_MIN } from './templates'
+import type { NudgeApproval } from './nudge-approval'
 import type { TouchMessage, TouchMode } from './types'
 
 /** A nudge is due this long after the ask, the last nudge or the team's own chase of the item. */
@@ -15,7 +16,7 @@ export const NUDGE_GAP_MS = 24 * 60 * 60_000
 export const MAX_NUDGES_PER_ITEM = 2
 /** Items named in one nudge message (oldest first); the rest wait for another day. */
 export const MAX_ITEMS_PER_NUDGE = 3
-/** An ask older than this, never nudged, is left to the team (stale or history). */
+/** An ask with no nudge for this long (since the ask, the agreed date or the last nudge) is left to the team. */
 export const NUDGE_MAX_AGE_MS = 7 * 24 * 60 * 60_000
 
 /** One open document ask (public.follow_ups, kind 'document', status 'open') of an enabled client. */
@@ -52,7 +53,12 @@ export type SentNudge = {
 export type NudgeEntry = { clientId: string; nudges: SentNudge[]; escalation?: SentNudge }
 
 /** settings 'nudges_sent', written by the nudges job: nudges and the escalation per follow-up id. */
-export type NudgeLedger = { version: 1; items: Record<string, NudgeEntry> }
+export type NudgeLedger = {
+  version: 1
+  items: Record<string, NudgeEntry>
+  /** Reminders a person was asked to approve, by approval id (nudge-approval.ts). */
+  approvals?: Record<string, NudgeApproval>
+}
 
 export type PlannedNudge = {
   clientId: string
@@ -79,6 +85,8 @@ export type NudgePlanInput = {
   /** Messages of the same clients' main groups since the oldest ask, any order. Our own automatic ones: from 'touch'. */
   messages: TouchMessage[]
   ledger: NudgeLedger
+  /** Follow-ups in an open approval, with the agreed date (holdUntil) they were asked about. */
+  askedHold?: Map<string, string>
 }
 
 export function emptyNudgeLedger(): NudgeLedger {
@@ -182,7 +190,7 @@ export function attempts(ledger: NudgeLedger, followUpId: string): SentNudge[] {
 
 /**
  * Plans at most one nudge per client's main group for this run, and the escalations. Per item, in order:
- *   - skip sensitive items and asks before startAt; never start on an ask older than NUDGE_MAX_AGE_MS;
+ *   - skip sensitive items, asks before startAt, and asks with nothing sent for NUDGE_MAX_AGE_MS;
  *   - an agreed date (holdUntil: client ETA, team note after a call, Extend, a team-set time) is reminded at
  *     reminderTime (09:30 IST on a day-only date, else the time set), or at the end of the day when the date was
  *     agreed that same day; nothing before it, and once it comes the reminder is due at once;
@@ -252,7 +260,11 @@ export function planNudges(i: NudgePlanInput): NudgePlan {
       let remindAt = hold === -Infinity ? -Infinity : reminderTime(hold)
       // "Will send today": the date was agreed on the day itself, so the morning reminder would land before or just
       // after the promise. Wait for the end of that day instead (then the next office morning).
+      // Not once the team was asked about this date: a later "good morning" must not undo that question or its approval.
+      // A date moved after the question ("they will send it today") is a new date, so it does wait.
+      const alreadyAsked = it.holdUntil !== undefined && i.askedHold?.get(it.followUpId) === it.holdUntil
       if (
+        !alreadyAsked &&
         remindAt < hold &&
         sent.length === 0 &&
         msgs.some((m) => time(m.at) > askedMs && time(m.at) < hold && istDay(time(m.at)) === istDay(hold))
@@ -271,7 +283,8 @@ export function planNudges(i: NudgePlanInput): NudgePlan {
         else skipped.push({ followUpId: it.followUpId, reason: 'max nudges, waiting to escalate' })
         continue
       }
-      if (sent.length === 0 && nowMs - Math.max(askedMs, remindAt) > NUDGE_MAX_AGE_MS) {
+      // Also after a first nudge: a second one nobody approved is not asked about for ever (specs/followup-approval.md).
+      if (nowMs - Math.max(askedMs, remindAt, lastNudgeMs) > NUDGE_MAX_AGE_MS) {
         skipped.push({ followUpId: it.followUpId, reason: 'too old' })
         continue
       }

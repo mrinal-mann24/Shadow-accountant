@@ -194,7 +194,8 @@ export function closedLabel(f: Pick<FollowUpView, 'kind' | 'status'>): string {
   return 'Open'
 }
 
-export type FollowUpActionState = { ok: boolean; error: string | null }
+/** `note`: what happened, for the reminder panel, which may be gone after the answer. */
+export type FollowUpActionState = { ok: boolean; error: string | null; note?: string }
 
 // ---------------------------------------------------------------- Components
 
@@ -314,7 +315,7 @@ function RemindForm({ f, action, disabled, now }: { f: FollowUpView; action: Act
           {state.error}
         </span>
       )}
-      {!pending && sent && state.ok && <span role="status" className="text-muted-foreground">Reminder set.</span>}
+      {!pending && sent && state.ok && <span role="status" className="text-muted-foreground">Reminder set. Shadow asks for approval before sending it, at most once a day for each client.</span>}
     </form>
   )
 }
@@ -407,7 +408,7 @@ export function FollowUpsPanel({
           <Group title="Documents to chase" count={g.documents.length}>
             {g.documents.length > 0 && remindAction && (
               <li className="pb-2 text-xs text-muted-foreground">
-                Shadow reminds the client at most twice per document, Monday to Friday, 9:30 AM to 6:30 PM.
+                Shadow asks you before each client reminder: at most two per document, Monday to Friday, 9:30 AM to 6:30 PM.
               </li>
             )}
             {g.documents.map((f) => {
