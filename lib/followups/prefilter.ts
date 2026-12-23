@@ -191,6 +191,11 @@ export function isHoldingReply(body: string | null | undefined): boolean {
   return HOLDING_RE.test(text) && !ANSWER_RE.test(text)
 }
 
+/** True for words that deny, promise, doubt or ask ("not done", "will send", "please share", "ho gaya kya"). */
+export function hasNegativeWord(body: string | null | undefined): boolean {
+  return NEGATIVE_RE.test(body ?? '')
+}
+
 /** Could this TEAM message hold a promise or a document request? High recall. */
 export function mightBeTeamFollowUp(body: string | null | undefined): boolean {
   const text = (body ?? '').trim()

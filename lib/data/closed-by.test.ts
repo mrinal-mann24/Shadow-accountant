@@ -5,6 +5,7 @@ import { createFakeSupabase, type FakeTables } from './testing/fake-supabase'
 const state = vi.hoisted(() => ({ db: null as unknown }))
 vi.mock('@/lib/supabase/admin', () => ({ createAdminSupabase: () => state.db }))
 
+import { closeNote, summaryWithNote } from '@/lib/ticket-check/note'
 import { decideClosedBy } from './conversations'
 import { listConversations } from './index'
 
@@ -20,6 +21,12 @@ describe('decideClosedBy', () => {
   it('is person when no council close matches (a click in Shadow or Teams)', () => {
     expect(decideClosedBy('2026-11-26T12:12:20.497Z', ['2026-11-26T06:42:20Z'])).toBe('person')
     expect(decideClosedBy('2026-11-26T12:12:20.497Z', undefined)).toBe('person')
+  })
+  it('is ai when the evening check left its note for this very close, person when it was closed again later', () => {
+    const proof = { messageId: 'm1', at: '2026-12-22T09:00:00Z', direction: 'outgoing' as const, quote: 'Filed' }
+    const summary = summaryWithNote('GST return.', closeNote('2026-12-23T12:05:10.120Z', proof))
+    expect(decideClosedBy('2026-12-23T12:05:10.12+00:00', undefined, summary)).toBe('ai')
+    expect(decideClosedBy('2026-12-24T06:00:00Z', undefined, summary)).toBe('person')
   })
 })
 

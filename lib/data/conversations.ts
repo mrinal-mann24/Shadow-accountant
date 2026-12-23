@@ -7,6 +7,7 @@ import { createAdminSupabase } from '@/lib/supabase/admin'
 import type { Row, Update } from '@/lib/db/types'
 import { billsForTickets } from '@/lib/payments/bill-reader'
 import { isUnpaidBill, type TicketBill } from '@/lib/payments/bill-tickets'
+import { closedByEveningCheck } from '@/lib/ticket-check/note'
 import { chunk, fetchAll } from './paginate'
 import { assertCanMutate, canAccessClient, isInvalidInput, scopedClientIds, scopeOf, type Db } from './scope'
 import type { ClosedBy, ConversationItem, ConversationPatch } from './types'
@@ -62,31 +63,41 @@ export function toConversationItem(r: ConvRow, clientName: string | null): Conve
 /**
  * Who closed a ticket. The council closes with closed_at = the closing message's time; a person (Shadow or a
  * Teams button) closes with closed_at = the click time. So a closed ticket whose closed_at equals the time of a
- * council "close" message was closed by the AI. undefined while open. Pure.
+ * council "close" message was closed by the AI. The evening ticket check has no verdict: it leaves a note with the
+ * closing time in the summary instead. undefined while open. Pure.
  */
-export function decideClosedBy(closedAt: string | null, aiCloseTimes: readonly string[] | undefined): ClosedBy | undefined {
+export function decideClosedBy(
+  closedAt: string | null,
+  aiCloseTimes: readonly string[] | undefined,
+  summary?: string | null,
+): ClosedBy | undefined {
   if (!closedAt) return undefined
+  if (closedByEveningCheck(closedAt, summary)) return 'ai'
   const at = Date.parse(closedAt)
   return aiCloseTimes?.some((t) => Date.parse(t) === at) ? 'ai' : 'person'
 }
 
-/** Ticket id -> message times of the council "close" verdicts on it. Read-only; rows are already in scope. */
-async function aiCloseTimes(db: Db, ticketIds: string[]): Promise<Map<string, string[]>> {
+/** Ticket id -> message times of the council verdicts of these kinds on it. Read-only; rows are already in scope. */
+export async function verdictTimes(
+  db: Db,
+  ticketIds: string[],
+  decisions: readonly ('close' | 'reopen')[] = ['close'],
+): Promise<Map<string, string[]>> {
   const out = new Map<string, string[]>()
   const verdicts: { message_id: string; final_conv_id: string | null }[] = []
   for (const part of chunk([...new Set(ticketIds)])) {
     const { data, error } = await db
       .from('council_verdicts')
       .select('message_id, final_conv_id')
-      .eq('final_decision', 'close')
+      .in('final_decision', [...decisions])
       .in('final_conv_id', part)
-    if (error) throw new Error(`aiCloseTimes: ${error.message}`)
+    if (error) throw new Error(`verdictTimes: ${error.message}`)
     verdicts.push(...(data ?? []))
   }
   const times = new Map<string, string>()
   for (const part of chunk([...new Set(verdicts.map((v) => v.message_id))])) {
     const { data, error } = await db.from('client_messages').select('message_id, message_timestamp').in('message_id', part)
-    if (error) throw new Error(`aiCloseTimes: ${error.message}`)
+    if (error) throw new Error(`verdictTimes: ${error.message}`)
     for (const m of data ?? []) times.set(m.message_id, m.message_timestamp)
   }
   for (const v of verdicts) {
@@ -101,16 +112,19 @@ async function aiCloseTimes(db: Db, ticketIds: string[]): Promise<Map<string, st
  * Ticket id -> who closed it, for closed tickets (open ones are left out). Read-only. The caller has already
  * scoped the tickets (a Shadow user's list, or the teams-notify job's pilot clients). Throws on a read error.
  */
-export async function closedByMap(db: Db, tickets: { id: string; closedAt: string | null }[]): Promise<Map<string, ClosedBy>> {
+export async function closedByMap(
+  db: Db,
+  tickets: { id: string; closedAt: string | null; summary: string | null }[],
+): Promise<Map<string, ClosedBy>> {
   const out = new Map<string, ClosedBy>()
   const closed = tickets.filter((t) => t.closedAt)
   if (closed.length === 0) return out
-  const times = await aiCloseTimes(
+  const times = await verdictTimes(
     db,
     closed.map((t) => t.id),
   )
   for (const t of closed) {
-    const by = decideClosedBy(t.closedAt, times.get(t.id))
+    const by = decideClosedBy(t.closedAt, times.get(t.id), t.summary)
     if (by) out.set(t.id, by)
   }
   return out

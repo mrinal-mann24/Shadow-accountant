@@ -262,7 +262,7 @@ export function supabaseNotifyReads(db: SupabaseClient<Database>): NotifyReads {
         toCards(used, clients),
         closedByMap(
           db,
-          used.map((t) => ({ id: t.id, closedAt: t.closed_at })),
+          used.map((t) => ({ id: t.id, closedAt: t.closed_at, summary: t.summary })),
         ),
       ])
       const cardById = new Map(cards.map((c) => [c.id, c]))
