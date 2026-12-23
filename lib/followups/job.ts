@@ -56,6 +56,8 @@ import {
 //      for promises and document requests, client messages for repeat asks; later messages and files resolve open
 //      or missed items. An item that fails stops that client for this run (its watermark stays before it); if the
 //      same item fails again on a later run it is skipped and reported, so one bad item never blocks a client.
+//      One client gets at most CLIENT_BUDGET_MS a run, and clients with a backlog go last, so big loads of old
+//      messages never block the others.
 //   2. alert: statuses (promise past due -> missed, at any hour) and Teams cards (business hours only), claimed in
 //      teams_notifications before they are sent (same claim-before-send pattern as lib/teams/notify.ts), at most
 //      MAX_SENDS_PER_RUN a run and none after ALERT_BUDGET_MS.
@@ -65,6 +67,8 @@ import {
 export const JOB = 'follow-ups'
 /** No model call is started after this much time (route maxDuration is 300 s; one call can take 2 x 45 s). */
 export const DEFAULT_BUDGET_MS = 100_000
+/** No new message or file of a client is started after this much time on that client; the rest waits for the next run. */
+export const CLIENT_BUDGET_MS = 40_000
 /** No card is sent after this much time from the start of the run, so the run ends well inside 300 s. */
 export const ALERT_BUDGET_MS = 230_000
 export const MESSAGE_LIMIT = 200
@@ -276,7 +280,9 @@ async function runJob(
     const loaded = await store.watermark()
     const state = { version: 2 as const, clients: { ...loaded.clients } }
 
-    for (const [i, c] of clients.entries()) {
+    const isBehind = (c: { client_id: string }) => state.clients[c.client_id]?.behind === true
+    const queue = [...clients.filter((c) => !isBehind(c)), ...clients.filter(isBehind)]
+    for (const [i, c] of queue.entries()) {
       if (overBudget()) {
         // Clients not finished, counting one stopped part way.
         stoppedEarly ??= { remainingClients: clients.length - i }
@@ -284,6 +290,7 @@ async function runJob(
       }
       const scan: ClientScan = { client: c.client_name, clientId: c.client_id, messages: 0, uploads: 0, processed: 0, inserted: 0, resolved: 0, merged: 0 }
       scans.push(scan)
+      const clientStartedAt = clock()
       const before: ClientScanState = state.clients[c.client_id] ?? {}
       try {
         const seen: Record<string, string> = { ...(before.seenUploads ?? {}) }
@@ -313,9 +320,10 @@ async function runJob(
         const upIn = ups.filter((u) => ms(u.uploaded_at) <= upHorizon)
         const inRead = new Set(upIn.map((u) => u.upload_id))
         const toCheck = [...overlap.filter((u) => !inRead.has(u.upload_id)), ...upIn].filter((u) => !seen[u.upload_id])
+        const doneMessages = new Set(before.seenMessages)
         // Message-time order, so an item exists before the later evidence that resolves it (a message first on a tie).
         const timeline: ScanItem[] = [
-          ...msgIn.map((m) => ({ type: 'message' as const, at: messageMs(m), m })),
+          ...msgIn.filter((m) => !doneMessages.has(m.message_id)).map((m) => ({ type: 'message' as const, at: messageMs(m), m })),
           ...toCheck.map((u) => ({ type: 'upload' as const, at: ms(u.uploaded_at), u })),
         ]
         timeline.sort((a, b) => a.at - b.at || (a.type === b.type ? 0 : a.type === 'message' ? -1 : 1))
@@ -345,11 +353,18 @@ async function runJob(
           .map((r) => toEntry(r, r.source_at ? ms(r.source_at) : -Infinity))
         const ctx: ScanCtx = { store, ai, team, clientId: c.client_id, open, scan, result }
         const failures: Record<string, number> = { ...(before.failures ?? {}) }
-        const doneMessages = new Set<string>()
+        let behind = false
         for (const item of timeline) {
           if (overBudget()) {
+            behind = true
             stoppedEarly ??= { remainingClients: clients.length - i }
             notes.push(`${c.client_name}: stopped at the time budget, the rest waits for the next run.`)
+            break
+          }
+          // Checked between items only, so a slow message is still finished and the client always moves on.
+          if (clock() - clientStartedAt >= CLIENT_BUDGET_MS) {
+            behind = true
+            notes.push(`${c.client_name}: used its time for this run, the rest waits for the next run.`)
             break
           }
           const key = item.type === 'message' ? `message:${item.m.message_id}` : `upload:${item.u.upload_id}`
@@ -360,6 +375,7 @@ async function runJob(
             delete failures[key]
           } catch (e) {
             if (e instanceof BudgetStop) {
+              behind = true
               stoppedEarly ??= { remainingClients: clients.length - i }
               notes.push(`${c.client_name}: stopped at the time budget, the rest waits for the next run.`)
               break
@@ -384,11 +400,18 @@ async function runJob(
         }
 
         // Watermarks move only over a run of done rows, in each read's own order.
+        // The next read starts after the watermark, so it never stops on a created_at that a message still to be
+        // scanned shares: the first one not done, or one past a full read (unless the whole read is one instant).
+        const lastRead = msgs.length >= MESSAGE_LIMIT ? msgs[msgs.length - 1].created_at : undefined
+        const holdAt = msgIn.find((m) => !doneMessages.has(m.message_id))?.created_at ?? (lastRead === msgs[0]?.created_at ? undefined : lastRead)
         let messagesWm = before.messages
+        let passed = 0
         for (const m of msgIn) {
-          if (!doneMessages.has(m.message_id)) break
+          if (!doneMessages.has(m.message_id) || m.created_at === holdAt) break
           messagesWm = m.created_at
+          passed++
         }
+        const seenMessages = msgs.slice(passed).flatMap((m) => (doneMessages.has(m.message_id) ? [m.message_id] : []))
         let uploadsWm = before.uploads
         for (const u of upIn) {
           if (!seen[u.upload_id]) break
@@ -397,6 +420,8 @@ async function runJob(
         const kept = Object.entries(failures).slice(-MAX_FAILURES_KEPT)
         const next: ClientScanState = {
           ...(messagesWm ? { messages: messagesWm } : {}),
+          ...(seenMessages.length ? { seenMessages } : {}),
+          ...(behind ? { behind: true as const } : {}),
           ...(uploadsWm ? { uploads: uploadsWm } : {}),
         }
         const seenKept = pruneSeen(seen, uploadsWm, nowMs)

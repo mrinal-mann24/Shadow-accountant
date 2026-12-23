@@ -117,6 +117,8 @@ describe('watermark', () => {
           messages: '2026-11-17T06:00:00Z',
           uploads: 'nope',
           seenUploads: { u1: '2026-11-17T05:00:00Z', u2: 7 },
+          seenMessages: ['m1', 7, ''],
+          behind: true,
           failures: { 'message:m1': 1, 'message:m2': -1, 'upload:u3': 'x' },
         },
         c2: 'bad',
@@ -124,7 +126,7 @@ describe('watermark', () => {
     })
     expect(parseWatermark(value)).toEqual({
       version: 2,
-      clients: { c1: { messages: '2026-11-17T06:00:00Z', seenUploads: { u1: '2026-11-17T05:00:00Z' }, failures: { 'message:m1': 1 } } },
+      clients: { c1: { messages: '2026-11-17T06:00:00Z', seenUploads: { u1: '2026-11-17T05:00:00Z' }, seenMessages: ['m1'], behind: true, failures: { 'message:m1': 1 } } },
     })
   })
 
