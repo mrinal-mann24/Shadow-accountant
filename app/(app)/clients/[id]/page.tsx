@@ -9,6 +9,7 @@ import { FilesGrid } from '@/components/accountant/files-grid'
 import { ReminderApproval } from '@/components/accountant/reminder-approval'
 import { ScrollToHash } from '@/components/accountant/scroll-to-hash'
 import { FollowUpsPanel } from '@/components/accountant/follow-ups'
+import { RaiseInvoiceButton } from '@/components/accountant/raise-invoice'
 import { ticketReadOnlyNote, formatDate, formatDateTime, safeHref } from '@/components/accountant/logic'
 import { TicketList } from '@/components/accountant/ticket-list'
 import { WhatsappGroupForm } from '@/components/accountant/whatsapp-group-form'
@@ -27,6 +28,7 @@ import {
   getClientScope,
   getScoreHistory,
   getTimeline,
+  INVOICE_REQUEST_ROLES,
   listClients,
   listConversations,
   listDocuments,
@@ -42,6 +44,7 @@ import type { FollowUpView } from '@/lib/followups/types'
 import { followUpFormAction, followUpRemindAction } from './follow-up-actions'
 import { setWhatsappGroupAction } from './group-actions'
 import { reminderApprovalAction } from './reminder-approval-actions'
+import { raiseInvoiceAction } from './invoice-actions'
 import { saveMeetingNotesAction, scopeFormAction } from './scope-actions'
 
 export const metadata: Metadata = { title: 'Client' }
@@ -145,6 +148,9 @@ export default async function ClientPage({
   const family = groupFamily(client, visibleClients)
   const canEditScope = !user.viewingAs && (SCOPE_EDIT_ROLES as readonly string[]).includes(user.role)
   const canAddGroup = !client.whatsappGroupId && !user.viewingAs && (user.role === 'admin' || user.role === 'engineer')
+  const canRaiseInvoice = !user.viewingAs && INVOICE_REQUEST_ROLES.includes(user.role)
+  // A sub-group is billed on its parent's deal; the server says so if the parent has none either.
+  const hasDeal = !!client.hubspotDealId?.trim() || !!client.parentClientId
   const meetingOptions = meetings.map((m) => ({
     id: m.id,
     label: [m.subject ?? 'Meeting', formatDate(m.start ?? m.date)].filter(Boolean).join(', '),
@@ -189,12 +195,23 @@ export default async function ClientPage({
         // Live: open tickets waiting on us (isWaitingOnUs), the same rule as Home and Team, not the daily score snapshot.
         unanswered={openTickets.filter(isWaitingOnUs).length}
         action={
-          <Button asChild className="press h-[42px] rounded-xl px-4 shadow-[0_8px_20px_-10px_rgba(49,77,208,0.7)]">
-            <Link href={`/ask?client=${encodeURIComponent(client.id)}`}>
-              <Sparkles aria-hidden />
-              Ask Shadow about this client
-            </Link>
-          </Button>
+          <div className="flex flex-wrap items-center gap-2">
+            {canRaiseInvoice && (
+              <RaiseInvoiceButton
+                clientId={client.id}
+                clientName={name}
+                today={istYmd(now.toISOString())}
+                hasDeal={hasDeal}
+                action={raiseInvoiceAction}
+              />
+            )}
+            <Button asChild className="press h-[42px] rounded-xl px-4 shadow-[0_8px_20px_-10px_rgba(49,77,208,0.7)]">
+              <Link href={`/ask?client=${encodeURIComponent(client.id)}`}>
+                <Sparkles aria-hidden />
+                Ask Shadow about this client
+              </Link>
+            </Button>
+          </div>
         }
       />
 

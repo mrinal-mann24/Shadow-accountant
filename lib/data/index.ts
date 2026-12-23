@@ -24,6 +24,7 @@ export {
 export { saveClientTranscript } from './transcripts'
 export { getClientScope, changeClientScope, SCOPE_EDIT_ROLES } from './client-scope'
 export { getPaymentDue } from './payment-due'
+export { raiseInvoiceRequest, InvoiceRequestError, INVOICE_REQUEST_ROLES } from './invoice-requests'
 export {
   getOpsLinkData,
   getOpsLinks,
