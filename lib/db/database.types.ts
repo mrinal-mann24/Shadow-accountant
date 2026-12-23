@@ -951,6 +951,63 @@ export type Database = {
         }
         Relationships: []
       }
+      invoice_requests: {
+        Row: {
+          amount: number
+          client_id: string
+          created_at: string
+          hubspot_deal_id: string
+          id: string
+          invoice_date: string
+          note: string | null
+          requested_by_email: string
+          requested_by_name: string
+          status: string
+          updated_at: string
+        }
+        Insert: {
+          amount: number
+          client_id: string
+          created_at?: string
+          hubspot_deal_id: string
+          id?: string
+          invoice_date: string
+          note?: string | null
+          requested_by_email: string
+          requested_by_name: string
+          status?: string
+          updated_at?: string
+        }
+        Update: {
+          amount?: number
+          client_id?: string
+          created_at?: string
+          hubspot_deal_id?: string
+          id?: string
+          invoice_date?: string
+          note?: string | null
+          requested_by_email?: string
+          requested_by_name?: string
+          status?: string
+          updated_at?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "invoice_requests_client_id_fkey"
+            columns: ["client_id"]
+            isOneToOne: false
+            referencedRelation: "clients"
+            referencedColumns: ["client_id"]
+          },
+          {
+            foreignKeyName: "invoice_requests_client_id_fkey"
+            columns: ["client_id"]
+            isOneToOne: false
+            referencedRelation: "clients_meeting_picker"
+            referencedColumns: ["client_id"]
+          },
+        ]
+      }
       message_processing_log: {
         Row: {
           attempts: number
