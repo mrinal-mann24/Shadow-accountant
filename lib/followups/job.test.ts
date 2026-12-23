@@ -762,7 +762,7 @@ describe('scan', () => {
     const e = env({ store: fakeStore({ messages: [m1, m2, msg('b1', '2026-11-18T09:00:00', { team: true, body: 'I will send', client: 'c2' })] }), ai })
     const res = await run(e, {}, { clock: () => t })
     expect(ai.team).toHaveBeenCalledTimes(1)
-    expect(e.store.wm).toEqual({ version: 2, clients: { c1: { messages: m1.created_at } } })
+    expect(e.store.wm).toEqual({ version: 2, clients: { c1: { messages: m1.created_at, behind: true } } })
     expect(res.details).toMatchObject({ stoppedEarly: { remainingClients: 2 } })
 
     const none = env({ store: fakeStore({ messages: [m1] }) })
@@ -1079,6 +1079,110 @@ describe('5) time budget', () => {
     expect(e2.store.rows[0].escalated_at).toBeNull()
     expect(res2.details).toMatchObject({ alerts: { stoppedAtBudget: 1 }, notes: expect.arrayContaining([expect.stringMatching(/Alerts stopped at the time budget: 1 card/)]) })
     expect(res.errors).toEqual([])
+  })
+})
+
+describe('a bulk load of old messages (23 Dec 2026, Baker home)', () => {
+  /** The message as saved in Shadow `sec` seconds into the load. */
+  const added = (m: Msg, sec: number): Msg => ({ ...m, created_at: new Date(Date.parse(ist('2026-11-18T12:00:00')) + sec * 1000).toISOString() })
+  const promise = (id: string, time: string, client?: string) => msg(id, `2026-11-18T${time}:00`, { team: true, body: 'I will send it', client })
+  /** Each team call takes `ms`; `ids` lists the messages sent to the model. */
+  function slowTeam(ms: number) {
+    const s = { t: 0, ids: [] as string[] }
+    const ai = fakeAI({
+      team: async (m) => {
+        s.t += ms
+        s.ids.push(m.message_id)
+        return { promises: [], document_requests: [] }
+      },
+    })
+    return { s, ai }
+  }
+
+  it('messages added newest first are each read once over several runs', async () => {
+    const [m1, m2, m3] = [added(promise('m1', '09:00'), 3), added(promise('m2', '09:10'), 2), added(promise('m3', '09:20'), 1)]
+    const { s, ai } = slowTeam(200_000)
+    const e = env({ store: fakeStore({ messages: [m1, m2, m3], clients: [CLIENTS[0]] }), ai })
+    await run(e, {}, { clock: () => s.t })
+    expect(wmOf(e.store)).toEqual({ seenMessages: ['m1'], behind: true })
+    await run(e, {}, { clock: () => s.t })
+    expect(wmOf(e.store)).toEqual({ seenMessages: ['m2', 'm1'], behind: true })
+    await run(e, {}, { clock: () => s.t })
+    expect(wmOf(e.store)).toEqual({ messages: m1.created_at }) // caught up: nothing left to remember
+    await run(e, {}, { clock: () => s.t })
+    expect(s.ids).toEqual(['m1', 'm2', 'm3'])
+  })
+
+  it('one client with a big load does not take the turn of the next client', async () => {
+    const load = ['09:00', '09:10', '09:20', '09:30', '09:40'].map((at, i) => promise(`m${i + 1}`, at))
+    const { s, ai } = slowTeam(30_000)
+    const e = env({ store: fakeStore({ messages: [...load, promise('b1', '09:00', 'c2')] }), ai })
+    const res = await run(e, {}, { clock: () => s.t })
+    expect(s.ids).toEqual(['m1', 'm2', 'b1'])
+    expect(res.details).toMatchObject({ notes: [expect.stringMatching(/^Acme: .*rest waits for the next run/)] })
+    expect(res.details).not.toHaveProperty('stoppedEarly')
+    await run(e, {}, { clock: () => s.t })
+    expect(s.ids).toEqual(['m1', 'm2', 'b1', 'm3', 'm4'])
+  })
+
+  it('several clients with big loads: from the next run, clients that are up to date go first', async () => {
+    const clients = ['c1', 'c2', 'c3', 'c4'].map((id) => ({ client_id: id, client_name: id, va_id: 'va1' }))
+    const load = ['c1', 'c2', 'c3'].flatMap((c) => ['09:00', '09:10', '09:20', '09:30', '09:40', '09:50'].map((at, i) => promise(`${c}-${i + 1}`, at, c)))
+    const { s, ai } = slowTeam(30_000)
+    const e = env({ store: fakeStore({ messages: [...load, promise('c4-1', '09:00', 'c4')], clients }), ai })
+    await run(e, {}, { clock: () => s.t })
+    expect(s.ids).toEqual(['c1-1', 'c1-2', 'c2-1', 'c2-2']) // no time left for c3 and c4
+    s.ids.length = 0
+    await run(e, {}, { clock: () => s.t })
+    expect(s.ids).toEqual(['c3-1', 'c3-2', 'c4-1', 'c1-3'])
+  })
+
+  it('a message that takes longer than one client turn is still finished', async () => {
+    let t = 0
+    const open = row({ id: 'p1', kind: 'promise', due_at: ist('2026-11-20T19:00:00'), source_message_id: 'src' })
+    const ai = fakeAI({
+      delivered: async () => {
+        t += 50_000
+        return { delivered_ids: [] }
+      },
+    })
+    const m = promise('m1', '09:00')
+    const e = env({ store: fakeStore({ messages: [m], rows: [open], clients: [CLIENTS[0]] }), ai })
+    await run(e, {}, { clock: () => t })
+    expect(ai.team).toHaveBeenCalledTimes(1)
+    expect(wmOf(e.store)).toEqual({ messages: m.created_at })
+  })
+
+  it('stopping between two messages added at the same instant does not lose the second', async () => {
+    const [m1, m2] = [added(promise('m1', '09:00'), 1), added(promise('m2', '09:10'), 1)]
+    const { s, ai } = slowTeam(200_000)
+    const e = env({ store: fakeStore({ messages: [m1, m2], clients: [CLIENTS[0]] }), ai })
+    await run(e, {}, { clock: () => s.t })
+    await run(e, {}, { clock: () => s.t })
+    await run(e, {}, { clock: () => s.t })
+    expect(s.ids).toEqual(['m1', 'm2'])
+    expect(wmOf(e.store)).toEqual({ messages: m2.created_at })
+  })
+
+  it('a full read that ends between two messages added at the same instant does not lose the second', async () => {
+    const chat = Array.from({ length: 200 }, (_, i) => added(msg(`h${i}`, '2026-11-18T09:00:00', { body: 'hello' }), i))
+    const last = added(promise('m1', '09:10'), 199)
+    const { s, ai } = slowTeam(0)
+    const e = env({ store: fakeStore({ messages: [...chat, last], clients: [CLIENTS[0]] }), ai })
+    await run(e)
+    await run(e)
+    expect(s.ids).toEqual(['m1'])
+    expect(wmOf(e.store)).toEqual({ messages: last.created_at })
+  })
+
+  it('a full read added at one instant never leaves the client stuck', async () => {
+    const chat = Array.from({ length: 200 }, (_, i) => added(msg(`h${i}`, '2026-11-18T09:00:00', { body: 'hello' }), 1))
+    const later = added(promise('m1', '09:10'), 2)
+    const { s, ai } = slowTeam(0)
+    const e = env({ store: fakeStore({ messages: [...chat, later], clients: [CLIENTS[0]] }), ai })
+    await run(e)
+    await run(e)
+    expect(s.ids).toEqual(['m1'])
   })
 })
 

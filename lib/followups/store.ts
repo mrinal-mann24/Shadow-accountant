@@ -79,6 +79,9 @@ function clientState(raw: unknown): ClientScanState | null {
   if (isIso(raw.uploads)) s.uploads = raw.uploads
   const seen = isoMap(raw.seenUploads)
   if (seen) s.seenUploads = seen
+  const seenMessages = Array.isArray(raw.seenMessages) ? raw.seenMessages.filter((v): v is string => typeof v === 'string' && v !== '') : []
+  if (seenMessages.length) s.seenMessages = seenMessages
+  if (raw.behind === true) s.behind = true
   const failures = countMap(raw.failures)
   if (failures) s.failures = failures
   return s

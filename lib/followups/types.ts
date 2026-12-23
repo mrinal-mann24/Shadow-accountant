@@ -116,6 +116,13 @@ export type OpenItem = { id: string; kind: FollowUpKind; item: string; created_a
 export type ClientScanState = {
   /** created_at of the last client_messages row scanned. */
   messages?: string
+  /**
+   * message_ids already scanned but added after `messages`: a bulk load can add old messages newest first, and the scan
+   * runs in message-time order. At most one read (MESSAGE_LIMIT); empty again once the client has caught up.
+   */
+  seenMessages?: string[]
+  /** The last run stopped part way through this client: it goes after the clients that are up to date. */
+  behind?: true
   /** uploaded_at of the last document_uploads row scanned (the next read re-reads 48 h before it). */
   uploads?: string
   /** Uploads already checked, upload_id -> uploaded_at, so the overlap never repeats a model call. Bounded. */
