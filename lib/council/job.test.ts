@@ -962,6 +962,41 @@ describe('whose turn after a message (specs/ticket-reply-state.md)', () => {
     })
   })
 
+  describe('a client asks for a call (specs/call-requests.md)', () => {
+    const ask = (body: string, extra: Partial<PendingMessage> = {}, conversations: ReturnType<typeof conv>[] = []) =>
+      fakeStore({ messages: [msg('m1', '2026-11-16T09:00:00Z', body, extra)], conversations })
+    const chitChat = () => vote('no_action', null, { title: '', summary: '' })
+
+    it('opens a ticket even when both models call it chit chat', async () => {
+      vi.spyOn(console, 'info').mockImplementation(() => {})
+      const { store, writes } = ask('U r available for call')
+      await runCouncilJob({ write: true, limit: 25 }, deps(store, voter(chitChat(), chitChat())))
+      expect(writes.created).toEqual([
+        expect.objectContaining({ title: 'Client asks for a call', summary: 'The client asked our team for a call.', last_message_direction: 'incoming', status: 'open' }),
+      ])
+      expect(writes.verdicts[0]).toMatchObject({ claude_decision: 'no_action', gpt_decision: 'no_action', final_decision: 'new', final_conv_id: 'new-1' })
+      expect(writes.marked).toEqual([['m1', 'new-1']])
+      vi.restoreAllMocks()
+    })
+
+    it('joins the open ticket one model named', async () => {
+      vi.spyOn(console, 'info').mockImplementation(() => {})
+      const { store, writes } = ask('Please call', {}, [conv('gst')])
+      await runCouncilJob({ write: true, limit: 25 }, deps(store, voter(chitChat(), vote('continue', 'gst'))))
+      expect(writes.created).toEqual([])
+      expect(writes.updated).toEqual([['gst', expect.objectContaining({ last_message_direction: 'incoming' })]])
+      vi.restoreAllMocks()
+    })
+
+    it('leaves our own message and other client chit chat alone', async () => {
+      for (const s of [ask('Can we have a quick call?', { sender_phone: TEAM_PHONE }), ask('Will call you soon'), ask('Good morning')]) {
+        await runCouncilJob({ write: true, limit: 25 }, deps(s.store, voter(chitChat(), chitChat())))
+        expect(s.writes.created).toEqual([])
+        expect(s.writes.verdicts[0]).toMatchObject({ final_decision: 'no_action' })
+      }
+    })
+  })
+
   describe('new vs reopen', () => {
     const setup = (sender: string, direction: 'incoming' | 'outgoing') =>
       fakeStore({

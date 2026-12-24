@@ -132,8 +132,13 @@ function text(value: string, extra: Record<string, unknown> = {}) {
   return { type: 'TextBlock', text: value, wrap: true, ...extra }
 }
 
-function heading(value: string) {
-  return text(value, { size: 'Medium', weight: 'Bolder' })
+function heading(value: string, urgent = false) {
+  return text(value, { size: 'Medium', weight: 'Bolder', ...(urgent ? { color: 'Attention' } : {}) })
+}
+
+/** The red heading of a ticket or reminder card when the client is asking for a call (specs/call-requests.md). */
+function callHeading(t: TicketForCard): string {
+  return `URGENT: ${safe(t.clientName, 120)} is asking for a call`
 }
 
 function facts(list: [string, string][]) {
@@ -165,8 +170,8 @@ function handledBlocks(h: CardHandled): unknown[] {
   return out
 }
 
-function ticketBody(t: TicketForCard, headingText: string, extraFacts: [string, string][] = []): unknown[] {
-  const body: unknown[] = [heading(headingText)]
+function ticketBody(t: TicketForCard, headingText: string, extraFacts: [string, string][] = [], urgent = false): unknown[] {
+  const body: unknown[] = [heading(headingText, urgent)]
   const title = safe(t.title, MAX_TITLE)
   if (title) body.push(text(title, { weight: 'Bolder' }))
   const summary = safe(t.summary, MAX_SUMMARY)
@@ -191,8 +196,12 @@ function ticketBody(t: TicketForCard, headingText: string, extraFacts: [string, 
  * New ticket card, for the client's interns (or the senior accountant). Once handled it is headed "Ticket:", since it also replaces the
  * 1:1 Close card (closeTicketCard) after its click.
  */
-export function ticketCard(t: TicketForCard, o: { siteUrl: string; handled?: CardHandled; team?: boolean }): AdaptiveCard {
-  const body = ticketBody(t, `${o.handled ? 'Ticket' : 'New ticket'}: ${safe(t.clientName, 120)}`)
+export function ticketCard(
+  t: TicketForCard,
+  o: { siteUrl: string; handled?: CardHandled; team?: boolean; /** The client is asking for a call. */ urgent?: boolean },
+): AdaptiveCard {
+  const urgent = !!o.urgent && !o.handled
+  const body = ticketBody(t, urgent ? callHeading(t) : `${o.handled ? 'Ticket' : 'New ticket'}: ${safe(t.clientName, 120)}`, [], urgent)
   const open = openUrl('Open in Shadow', ticketUrl(o.siteUrl, t.clientId, t.id))
   if (o.handled) return card([...body, ...handledBlocks(o.handled)], [open])
   return card(body, [
@@ -214,15 +223,21 @@ export function closeTicketCard(t: TicketForCard, o: { siteUrl: string }): Adapt
   return card(body, [execute('Close', 'close', t, 'ticket', t.id, { style: 'positive' }), open])
 }
 
-/** Reminder when the client has been waiting for a reply (business hours). */
+/** Reminder when the client has been waiting for a reply (business hours), or at once when they ask for a call (urgent). */
 export function reminderCard(
   t: TicketForCard,
-  o: { siteUrl: string; waitingMinutes: number; ref: string; handled?: CardHandled; team?: boolean },
+  o: { siteUrl: string; waitingMinutes: number; ref: string; handled?: CardHandled; team?: boolean; urgent?: boolean },
 ): AdaptiveCard {
-  const body = ticketBody(t, `Client waiting ${formatWaiting(o.waitingMinutes)} (business hours)`, [
-    ['Client', safe(t.clientName, 120)],
-    ['Last message', formatIst(t.lastMessageAt)],
-  ])
+  const urgent = !!o.urgent && !o.handled
+  const body = ticketBody(
+    t,
+    urgent ? callHeading(t) : `Client waiting ${formatWaiting(o.waitingMinutes)} (business hours)`,
+    [
+      ['Client', safe(t.clientName, 120)],
+      ['Last message', formatIst(t.lastMessageAt)],
+    ],
+    urgent,
+  )
   const open = openUrl('Open in Shadow', ticketUrl(o.siteUrl, t.clientId, t.id))
   if (o.handled) return card([...body, ...handledBlocks(o.handled)], [open])
   return card(body, [
@@ -244,14 +259,20 @@ export function escalationCard(
     team?: boolean
     /** The daily repeat of a serious ticket nobody has replied to (specs/teams-cards-less-noise.md). */
     repeat?: boolean
+    /** The client is asking for a call: sent at once, not after the wait (specs/call-requests.md). */
+    urgent?: boolean
   },
 ): AdaptiveCard {
+  const urgent = !!o.urgent && !o.handled
   const body = ticketBody(
     t,
-    o.repeat
+    urgent
+      ? callHeading(t)
+      : o.repeat
       ? `Still no reply: ${safe(t.clientName, 120)} waiting since ${formatIst(t.lastMessageAt)}`
       : `Escalation: ${safe(t.clientName, 120)} waiting ${formatWaiting(o.waitingMinutes)}`,
     [['Last message', formatIst(t.lastMessageAt)]],
+    urgent,
   )
   const open = openUrl('Open in Shadow', ticketUrl(o.siteUrl, t.clientId, t.id))
   // A ping does not resolve the escalation: keep the picker and buttons, with the ping shown as a note above them.

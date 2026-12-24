@@ -222,6 +222,28 @@ describe('reminderCard', () => {
   })
 })
 
+describe('a client asking for a call (specs/call-requests.md)', () => {
+  const HEADING = 'URGENT: Acme Traders is asking for a call'
+  const first = (c: AdaptiveCard) => (c.body as { text?: string; color?: string }[])[0]
+
+  it('ticket and reminder cards get a red urgent heading and keep their buttons', () => {
+    const t = ticketCard(ticket, { siteUrl: SITE, team: true, urgent: true })
+    const r = reminderCard(ticket, { siteUrl: SITE, waitingMinutes: 5, ref: 'r', team: true, urgent: true })
+    const e = escalationCard(ticket, { siteUrl: SITE, waitingMinutes: 5, ref: 'r', accountants: [], team: true, urgent: true })
+    for (const c of [t, r, e]) expect(first(c)).toMatchObject({ text: HEADING, color: 'Attention' })
+    expect(executes(t).map((a) => a.title)).toEqual(['Close', 'Not a ticket'])
+    expect(executes(r).map((a) => a.title)).toEqual(['Close'])
+  })
+
+  it('an ordinary or handled card is not urgent', () => {
+    const handled = { action: 'closed' as const, by: 'Asha', at: '2026-11-18T10:30:00Z' }
+    for (const c of [ticketCard(ticket, { siteUrl: SITE }), ticketCard(ticket, { siteUrl: SITE, urgent: true, handled })]) {
+      expect(first(c).text).not.toContain('URGENT')
+      expect(first(c)).not.toHaveProperty('color')
+    }
+  })
+})
+
 describe('escalationCard', () => {
   const accountants = [
     { vaId: 'va-1', name: 'Priya Shah' },

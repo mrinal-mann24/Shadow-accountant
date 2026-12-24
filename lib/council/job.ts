@@ -7,6 +7,7 @@ import { effectiveDirection, getTeamNumbers } from '@/lib/team'
 import { isHoldingReply } from '@/lib/followups/prefilter'
 import { isAutoTouchText } from '@/lib/touches/templates'
 import type { Insert, Update } from '@/lib/db/types'
+import { asksForCall, CALL_REQUEST_RULE, callRequestVote, keepCallRequest } from './call-request'
 import { breakClientReopenTie, breakTeamReplyTie, combineVotes, validateVote } from './decide'
 import { buildCouncilPrompt } from './prompt'
 import { keepsTurnAfter, teamAskedClient } from './reply-intent'
@@ -280,12 +281,14 @@ export async function runCouncilJob(
       const combined = combineVotes(a, b)
       // A team reply the models split across two tickets goes to the one waiting on us (specs/ticket-reply-state.md).
       // A client message voted new by one and reopen by the other reopens the ticket, so the request is not lost.
+      // A client asking for a call always gets a ticket, so the team is alerted (specs/call-requests.md).
       // The rule is in the job's outcomes; the verdict row keeps both votes and the final ticket.
-      const final = isTeamReply(m, team)
-        ? breakTeamReplyTie(combined, a, b, convs.open)
-        : ctx.message.direction === 'incoming'
-          ? breakClientReopenTie(combined, a, b)
-          : combined
+      let final = combined
+      if (isTeamReply(m, team)) final = breakTeamReplyTie(combined, a, b, convs.open)
+      else if (ctx.message.direction === 'incoming') {
+        final = breakClientReopenTie(combined, a, b)
+        if (asksForCall(m.body)) final = keepCallRequest(final, a, b, convs.open)
+      }
       if (final !== combined) console.info(`council: ${m.message_id}: ${final.rule} (${final.targetConversationId})`)
       const outcome: MessageOutcome = {
         message_id: m.message_id,
@@ -432,7 +435,8 @@ async function applyDecision(p: {
   team: Set<string>
 }): Promise<string | null> {
   const { store, m, client, direction, convs, ra, rb, a, b, final, at, prevTeamBody, team } = p
-  const src = final.source === 'B' ? b : a
+  const voted = final.source === 'B' ? b : a
+  const src = final.rule === CALL_REQUEST_RULE ? callRequestVote(voted, final.decision) : voted
   const verdict = (finalConvId: string | null): Insert<'council_verdicts'> => ({
     message_id: m.message_id,
     claude_model: ra.model,

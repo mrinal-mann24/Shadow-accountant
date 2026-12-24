@@ -56,6 +56,18 @@ const T3 = {
   summary: 'Client sent sale invoice details: vehicle DL01LQ9409, 1896.4 kg at Rs 180/kg, SS utensils, HSN 73239390.',
   last_message_at: TODAY.at,
 }
+const callCtx = (
+  body: string,
+  open: CouncilContext['open'],
+  recent: ContextMessage[] = [],
+  at = '2026-12-24T11:49:44Z',
+): CouncilContext => ({
+  clientName: 'Bakery',
+  message: msg('k1', at, 'incoming', body),
+  recent,
+  open,
+  recentlyClosed: [],
+})
 const base = (message: ContextMessage): CouncilContext => ({
   clientName: 'Metal Traders',
   message,
@@ -396,6 +408,25 @@ const CASES: Case[] = [
     expect: 'continue',
     target: 'd7',
   },
+  // specs/call-requests.md. Raw votes only: the job's keepCallRequest safety net is not applied here.
+  {
+    name: 'call request: "U r available for call" with no open ticket opens one',
+    ctx: callCtx('U r available for call', [], [msg('k0', '2026-12-24T11:49:39Z', 'incoming', 'Hi Asha')]),
+    expect: 'new',
+  },
+  {
+    name: 'call request: "Please call . Need to understand a few things" opens one',
+    ctx: callCtx('Please call . Need to understand a few things', []),
+    expect: 'new',
+  },
+  {
+    name: 'call request: "Call me please" right after an invoice request joins that ticket',
+    ctx: callCtx('Call me please', [T1], [FIRST, CHASE], '2026-11-24T06:52:00Z'),
+    expect: 'continue',
+    target: 't1',
+  },
+  { name: 'call request: "Will call you soon" is not a request', ctx: callCtx('Will call you soon', []), expect: 'no_action' },
+  { name: 'call request: a greeting stays no_action', ctx: callCtx('Hi Asha', []), expect: 'no_action' },
 ]
 
 async function main(): Promise<void> {

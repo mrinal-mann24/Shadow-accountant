@@ -11,7 +11,7 @@ import { appUserForCards } from './identity'
 import { loadRoutes } from './routing'
 import { supabaseTeamsStore } from './store'
 import type { ClosedBy } from '@/lib/data/types'
-import { isSerious, supabaseNotifyReads, type NotifyReads, type PilotClient } from './notify-store'
+import { isSerious, supabaseNotifyReads, type CallRequest, type NotifyReads, type PilotClient } from './notify-store'
 import type {
   AdaptiveCard,
   CardHandled,
@@ -30,7 +30,8 @@ import type {
 // ESCALATE_AFTER_MINUTES goes to the senior accountant. With no intern in Teams the senior gets all of them; with no
 // senior either, the Admins do (specs/pilot-changes-2026-12-03.md, part 2). Cards go out only in business hours (Mon to
 // Sat 10:00 to 19:00); a client who only sent a file or an update is not sent to the senior; a serious ticket is
-// repeated once a day until someone replies (specs/teams-cards-less-noise.md). Every card is claimed in teams_notifications before it is sent, so two overlapping runs never send
+// repeated once a day until someone replies (specs/teams-cards-less-noise.md). A client asking for a call is an urgent
+// card, sent at once to the interns and to the senior, each with its own claim (specs/call-requests.md). Every card is claimed in teams_notifications before it is sent, so two overlapping runs never send
 // the same card twice; a failed send releases its claim so the next run retries it.
 //
 // Claim before send, the trade-off: a missed card is preferred over a duplicate.
@@ -90,6 +91,11 @@ type PlannedCard = {
   build: (claimed: string[]) => AdaptiveCard
   /** Refs whose earlier claim looks lost (no activity id after STALE_CLAIM_MS), with the sent_at seen. */
   stale?: Map<string, string>
+  /**
+   * An urgent call card that also stands for the ticket's own card, so that one is not sent as well. Claimed only when
+   * the main ref was claimed. sentAt: its earlier claim looks lost.
+   */
+  ticketRef?: { ref: string; sentAt?: string }
 }
 
 export type CardOutcome = {
@@ -146,17 +152,22 @@ export async function runTeamsNotifyJob(o: { write: boolean; now: Date }, deps: 
     return result
   }
   const createdSince = businessWindowStart(o.now, NEW_WINDOW_MINUTES, tz).getTime()
-  const [fresh, recent, serious] = await Promise.all([
+  const [fresh, recent, serious, calls] = await Promise.all([
     reads.newTickets(clients, { createdSince: iso(createdSince), openedSince: iso(createdSince - OPENED_WINDOW_MS), warn }),
     reads.waitingTickets(clients, { lastMessageSince: iso(nowMs - WAITING_WINDOW_MS), warn }),
     reads.seriousTickets(clients, { warn }),
+    // After NEW_WINDOW_MINUTES the ordinary reminder and escalation have taken over.
+    reads.callRequests(clients, { lastMessageSince: iso(createdSince), warn }).catch((e): CallRequest[] => {
+      warn(`call requests could not be read, urgent cards wait for the next run: ${message(e)}`)
+      return []
+    }),
   ])
   const recentIds = new Set(recent.map((t) => t.id))
   const waiting = [...recent, ...serious.filter((t) => !recentIds.has(t.id))]
   result.processed = fresh.length + waiting.length
   const found = { newTickets: fresh.length, waitingTickets: waiting.length }
   // Nothing new and nothing waiting: skip the role lookups (they cost a few reads per stored chat).
-  if (result.processed === 0) {
+  if (result.processed === 0 && !calls.length) {
     result.details = { clients: clients.length, found, cards: [], ...closedDetail(), ...warningsDetail() }
     return result
   }
@@ -194,13 +205,56 @@ export async function runTeamsNotifyJob(o: { write: boolean; now: Date }, deps: 
   const unroutable: string[] = []
 
   const plan: PlannedCard[] = []
+  /** Calls the client is waiting for. Sent before every other card, so the limit per run never delays them. */
+  const urgent: PlannedCard[] = []
   const rows = rowReader(store)
 
   // 1. New tickets.
   const sentTickets = await store.sentRefs('ticket', fresh.map((t) => t.id))
   const staleTickets = await staleRefs(rows, 'ticket', [...sentTickets], nowMs)
-  for (const t of fresh) {
-    if (sentTickets.has(t.id) && !staleTickets.has(t.id)) continue
+  const unsent = fresh.filter((t) => !sentTickets.has(t.id) || staleTickets.has(t.id))
+
+  // 1a. A client asking for a call: one red card per request to the interns and one to the senior, each claimed on its
+  // own ref ("#call"), so a failure or a wait on one side never costs the other its card. When the ticket's own card has
+  // not gone out yet, the first of the two stands for it.
+  let accountants: { vaId: string; name: string }[] | null = null
+  const accountantList = async () => (accountants ??= (await store.accountants()).map((a) => ({ vaId: a.vaId, name: a.name })))
+  const urgentTickets = new Set<string>()
+  for (const { ticket: t, at } of calls) {
+    const ref = `${t.id}@${new Date(at).toISOString()}#call`
+    const waitingMinutes = Math.floor(businessMinutesBetween(new Date(at), o.now, tz))
+    const withInterns = routes.interns(t.clientId).length > 0 || routes.internsUnknown(t.clientId)
+    for (const kind of withInterns ? (['reminder', 'escalation'] as const) : (['escalation'] as const)) {
+      const row = await rows(kind, ref)
+      if (row && !isStale(row, nowMs)) continue
+      const isTicketCard = unsent.some((f) => f.id === t.id) && (kind === 'reminder' || !withInterns)
+      if (isTicketCard) urgentTickets.add(t.id)
+      const to = routeTo(kind === 'reminder' ? 'first' : 'senior', t)
+      if (to === 'held') continue // a role lookup failed: this card waits for the next run
+      if (!to.targets.length) {
+        unroutable.push(`call request ${ref} (${t.clientName})`)
+        continue
+      }
+      const list = kind === 'escalation' ? await accountantList() : []
+      urgent.push({
+        kind,
+        refs: [ref],
+        clientId: t.clientId,
+        clientName: t.clientName,
+        targets: to.targets,
+        build: () => {
+          if (isTicketCard) return ticketCard(t, { siteUrl: site, team: to.team, urgent: true })
+          const card = { siteUrl: site, waitingMinutes, ref, team: to.team, urgent: true }
+          return kind === 'reminder' ? reminderCard(t, card) : escalationCard(t, { ...card, accountants: list })
+        },
+        stale: row ? new Map([[ref, row.sent_at]]) : undefined,
+        ...(isTicketCard ? { ticketRef: { ref: t.id, sentAt: staleTickets.get(t.id) } } : {}),
+      })
+    }
+  }
+
+  for (const t of unsent) {
+    if (urgentTickets.has(t.id)) continue
     const to = routeTo('first', t)
     if (to === 'held') continue // a role lookup failed: this card waits for the next run
     if (!to.targets.length) {
@@ -254,7 +308,6 @@ export async function runTeamsNotifyJob(o: { write: boolean; now: Date }, deps: 
     staleRefs(rows, 'reminder', [...sentReminders], nowMs),
     staleRefs(rows, 'escalation', [...sentEscalations].filter((r) => escalationDue.has(r)), nowMs),
   ])
-  let accountants: { vaId: string; name: string }[] | null = null
   const planEscalation = async (w: (typeof due)[number], ref: string, stale: Map<string, string> | undefined, repeat: boolean) => {
     const to = routeTo('senior', w.t)
     if (to === 'held') return // A role lookup failed: this card waits for the next run.
@@ -262,8 +315,7 @@ export async function runTeamsNotifyJob(o: { write: boolean; now: Date }, deps: 
       unroutable.push(`escalation ${ref} (${w.t.clientName})`)
       return
     }
-    accountants ??= (await store.accountants()).map((a) => ({ vaId: a.vaId, name: a.name }))
-    const list = accountants
+    const list = await accountantList()
     const waitingMinutes = Math.floor(w.minutes)
     plan.push({
       kind: 'escalation',
@@ -331,7 +383,7 @@ export async function runTeamsNotifyJob(o: { write: boolean; now: Date }, deps: 
   const cards: CardOutcome[] = []
   const deferred: CardOutcome[] = []
   let attempts = 0
-  for (const p of plan) {
+  for (const p of [...urgent, ...plan]) {
     const outcome: CardOutcome = {
       kind: p.kind,
       ref: p.refs.join(','),
@@ -419,6 +471,13 @@ async function refreshClosedCards(
       }
       const url = serviceUrlFor(c.channelId)
       if (!url) throw new Error('no Teams service URL is saved for this chat')
+      // An urgent call card that was also the ticket's own card has two rows for one card. The ticket row looks after
+      // it (its click, or its own update here), so "Closed by <person>" is never overwritten.
+      if (c.refId.endsWith('#call') && (await d.store.get('ticket', c.ticket.id))?.activity_id === c.activityId) {
+        await d.store.recordAction(c.kind, c.refId, 'closed', c.closedBy === 'ai' ? 'shadow-ai' : 'shadow', new Date(o.nowMs).toISOString())
+        outcome.status = 'updated'
+        continue
+      }
       const handled = closedCardHandled(c.closedBy, c.closedAt)
       // '<ticket>@<message time>' or, for a daily repeat, '<ticket>@<message time>#<day>'.
       const waitedFrom = c.refId.includes('@') ? c.refId.slice(c.refId.indexOf('@') + 1).split('#')[0] : c.ticket.lastMessageAt
@@ -525,7 +584,15 @@ export type CardClaim = { kind: NotificationKind; ref: string }
  * copy went out the claims are released so the next run retries; when some did, the failures are reported only.
  */
 export async function sendToTargets(
-  o: { claims: CardClaim[]; clientId: string; label: string; targets: DeliveryTarget[]; card: (claimed: string[]) => AdaptiveCard },
+  o: {
+    claims: CardClaim[]
+    /** When the first claim is lost to another run, claim nothing else and send nothing. */
+    firstDecides?: boolean
+    clientId: string
+    label: string
+    targets: DeliveryTarget[]
+    card: (claimed: string[]) => AdaptiveCard
+  },
   store: TeamsStore,
   connector: TeamsConnector,
   errors: string[],
@@ -536,6 +603,7 @@ export async function sendToTargets(
   try {
     for (const c of o.claims) {
       if (await store.claim({ kind: c.kind, ref_id: c.ref, client_id: o.clientId, channel_id: o.targets[0].id })) claimed.push(c)
+      else if (o.firstDecides && !claimed.length) return 'already_sent'
     }
     if (!claimed.length) return 'already_sent'
     countAttempt()
@@ -597,12 +665,18 @@ async function sendOne(
       const row = await store.get(p.kind, ref)
       if (isStale(row, nowMs) && row.sent_at === sentAt) await store.release(p.kind, ref)
     }
+    if (p.ticketRef?.sentAt) {
+      const row = await store.get('ticket', p.ticketRef.ref)
+      if (isStale(row, nowMs) && row.sent_at === p.ticketRef.sentAt) await store.release('ticket', p.ticketRef.ref)
+    }
   } catch (e) {
     errors.push(`${p.kind} ${p.refs.join(',')} (${p.clientName}): ${message(e)}`)
     return 'failed'
   }
+  const claims: CardClaim[] = p.refs.map((ref) => ({ kind: p.kind, ref }))
+  if (p.ticketRef) claims.push({ kind: 'ticket', ref: p.ticketRef.ref })
   return sendToTargets(
-    { claims: p.refs.map((ref) => ({ kind: p.kind, ref })), clientId: p.clientId, label: p.clientName, targets: p.targets, card: p.build },
+    { claims, firstDecides: !!p.ticketRef, clientId: p.clientId, label: p.clientName, targets: p.targets, card: p.build },
     store,
     connector,
     errors,

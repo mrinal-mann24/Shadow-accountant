@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { sanitiseBody } from '@/lib/ai/sanitise'
-import { buildCouncilPrompt, COUNCIL_SYSTEM_PROMPT, istTime } from './prompt'
+import { buildCouncilPrompt, CALL_REQUEST_NOTE, COUNCIL_SYSTEM_PROMPT, istTime } from './prompt'
 import type { CouncilContext } from './types'
 
 const ctx: CouncilContext = {
@@ -28,6 +28,18 @@ describe('sanitiseBody', () => {
     const out = sanitiseBody('a'.repeat(5000))
     expect(out.length).toBeLessThan(1600)
     expect(out.endsWith('[truncated]')).toBe(true)
+  })
+})
+
+describe('a client asks for a call (specs/call-requests.md)', () => {
+  const withBody = (body: string, direction: 'incoming' | 'outgoing' = 'incoming') =>
+    buildCouncilPrompt({ ...ctx, message: { ...ctx.message, body, direction } })
+
+  it('adds the note only when the client asks', () => {
+    expect(withBody('Please call').endsWith(CALL_REQUEST_NOTE)).toBe(true)
+    for (const p of [withBody('Will call you soon'), withBody('Please call', 'outgoing'), withBody('GST status?')]) {
+      expect(p).not.toContain('asking our team for a call')
+    }
   })
 })
 

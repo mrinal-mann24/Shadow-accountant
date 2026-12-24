@@ -3,13 +3,14 @@ import { describe, expect, it, vi } from 'vitest'
 // Cards are stubbed so these tests check routing, dedup and timing only (cards.ts has its own tests).
 // The stubs keep team, so the tests can check which cards go out with the team's buttons.
 vi.mock('./cards', () => ({
-  ticketCard: (t: { id: string }, o: { team?: boolean }) => ({
+  ticketCard: (t: { id: string }, o: { team?: boolean; urgent?: boolean }) => ({
     type: 'AdaptiveCard',
     version: '1.5',
     body: [],
     kind: 'ticket',
     id: t.id,
     team: o.team,
+    urgent: o.urgent,
   }),
   reminderCard: (t: { id: string }, o: { waitingMinutes: number; ref: string }) => ({
     type: 'AdaptiveCard',
@@ -19,7 +20,7 @@ vi.mock('./cards', () => ({
     id: t.id,
     ...o,
   }),
-  escalationCard: (t: { id: string }, o: { waitingMinutes: number; ref: string; accountants: unknown[] }) => ({
+  escalationCard: (t: { id: string }, o: { waitingMinutes: number; ref: string; accountants: unknown[]; urgent?: boolean }) => ({
     type: 'AdaptiveCard',
     version: '1.5',
     body: [],
@@ -124,6 +125,10 @@ function fakeReads(o: {
   closed?: ClosedTicketCard[]
   /** Tickets where the client only sent a file or an update. */
   informs?: string[]
+  /** Call requests nobody has answered: ticket id to the time of the request. */
+  calls?: Record<string, string>
+  /** Tickets only callRequests returns (an unpaid bill is not "waiting on us"). */
+  bills?: TicketForCard[]
 }): NotifyReads {
   const tickets = o.tickets ?? []
   const createdAt = (t: TicketForCard) => o.created?.[t.id] ?? t.openedAt
@@ -148,6 +153,11 @@ function fakeReads(o: {
     seriousTickets: async (clients) =>
       tickets.filter((t) => t.status === 'open' && t.lastMessageDirection === 'incoming' && isSerious(t) && clients.some((c) => c.clientId === t.clientId)),
     noReplyNeeded: async (list) => new Set(list.map((t) => t.id).filter((id) => o.informs?.includes(id))),
+    callRequests: async (_clients, f) =>
+      [...tickets, ...(o.bills ?? [])].flatMap((ticket) => {
+        const at = o.calls?.[ticket.id]
+        return at && ticket.status === 'open' && ticket.lastMessageAt >= f.lastMessageSince ? [{ ticket, at }] : []
+      }),
     teamWroteSince: async (list) =>
       new Set(list.filter((t) => (o.team ?? []).some((m) => m.clientId === t.clientId && m.at > t.lastMessageAt)).map((t) => t.id)),
     // Same rule as the SQL: a team message after the ticket's last client message, on this ticket or not read yet.
@@ -949,6 +959,159 @@ describe('fewer cards (specs/teams-cards-less-noise.md)', () => {
       await run(deps({ store, reads: fakeReads({ tickets: [t], informs: ['t1'] }), connector }), { now: at('2026-11-16T12:30:00') })
       expect(connector.sent.map((s) => s.card.kind)).toEqual(['escalation'])
     })
+  })
+})
+
+describe('a client asks for a call (specs/call-requests.md)', () => {
+  const at = (local: string) => new Date(ist(local))
+  const SVC = 'https://smba.trafficmanager.net/in/'
+  const chat = (id: string) => ({ conversationId: id, serviceUrl: SVC, name: null, at: '' })
+  const people: Record<string, unknown> = {
+    'ira@x.in': { id: 'i1', email: 'ira@x.in', name: 'Ira', role: 'intern', vaId: null, clientIds: ['c1'] },
+    'asha@x.in': { id: 'u1', email: 'asha@x.in', name: 'Asha', role: 'senior_accountant', vaId: 'va1' },
+  }
+  const resolveUser = async (email: string) => (people[email] ?? null) as AppUser | null
+  const bothChats = { 'ira@x.in': chat('chat-ira'), 'asha@x.in': chat('chat-asha') }
+  const sentTo = (c: { sent: Sent[] }) => c.sent.map((s) => [s.conversationId, s.card.kind, !!s.card.urgent])
+  /** Stamps claims with the run's own time, since the job compares it with the time of the request. */
+  const stampedStore = (chats: PersonalChats) => {
+    const store = fakeStore({ chats })
+    const claim = store.claim
+    let now = NOW
+    store.claim = async (r) => {
+      const ok = await claim(r)
+      if (ok) store.rows.get(`${r.kind}:${r.ref_id}`)!.sent_at = now.toISOString()
+      return ok
+    }
+    return { store, set: (d: Date) => (now = d) }
+  }
+  const runAt = async (s: ReturnType<typeof stampedStore>, reads: NotifyReads, time: string) => {
+    s.set(at(time))
+    const connector = fakeConnector()
+    const res = await run(deps({ store: s.store, reads, connector, resolveUser }), { now: at(time) })
+    return { sent: sentTo(connector), connector, res }
+  }
+  const asked = ist('2026-11-16T11:30:00')
+  const calls = { t1: asked }
+  const old = { openedAt: ist('2026-11-10T11:00:00') }
+
+  it('a new ticket: one urgent card to the intern and one to the senior, no ordinary card, and not again', async () => {
+    const reads = fakeReads({ tickets: [ticket({ id: 't1' })], calls })
+    const s = stampedStore(bothChats)
+    expect((await runAt(s, reads, '2026-11-16T11:46:00')).sent).toEqual([
+      ['chat-ira', 'ticket', true],
+      ['chat-asha', 'escalation', true],
+    ])
+    expect([...s.store.rows.keys()].sort()).toEqual([`escalation:t1@${asked}#call`, `reminder:t1@${asked}#call`, 'ticket:t1'])
+    expect((await runAt(s, reads, '2026-11-16T11:51:00')).sent).toEqual([])
+  })
+
+  it('an existing ticket: urgent at once, one per request, and the ordinary cards still follow', async () => {
+    const reads = fakeReads({ tickets: [ticket({ id: 't1', ...old })], calls })
+    const s = stampedStore(bothChats)
+    expect((await runAt(s, reads, '2026-11-16T11:46:00')).sent).toEqual([
+      ['chat-ira', 'reminder', true],
+      ['chat-asha', 'escalation', true],
+    ])
+    expect((await runAt(s, reads, '2026-11-16T11:51:00')).sent).toEqual([])
+    expect((await runAt(s, reads, '2026-11-16T12:31:00')).sent).toEqual([['chat-ira', 'reminder', false]])
+    expect((await runAt(s, reads, '2026-11-16T13:31:00')).sent).toEqual([['chat-asha', 'escalation', false]])
+  })
+
+  it('an ordinary ticket card that went out first (a failed read, or a run in between) never blocks the urgent ones', async () => {
+    const s = stampedStore(bothChats)
+    const tickets = [ticket({ id: 't1' })]
+    const failing: NotifyReads = {
+      ...fakeReads({ tickets }),
+      callRequests: async () => {
+        throw new Error('timeout')
+      },
+    }
+    const first = await runAt(s, failing, '2026-11-16T11:46:00')
+    expect(first.sent).toEqual([['chat-ira', 'ticket', false]])
+    expect((first.res.details as { warnings: string[] }).warnings[0]).toContain('timeout')
+    expect((await runAt(s, fakeReads({ tickets, calls }), '2026-11-16T11:51:00')).sent).toEqual([
+      ['chat-ira', 'reminder', true],
+      ['chat-asha', 'escalation', true],
+    ])
+  })
+
+  it('a failed lookup of the senior: the intern hears now, the senior on the next run', async () => {
+    const reads = fakeReads({ tickets: [ticket({ id: 't1' })], calls })
+    const s = stampedStore(bothChats)
+    s.set(at('2026-11-16T11:46:00'))
+    const connector = fakeConnector()
+    const flaky = async (email: string) => {
+      if (email === 'asha@x.in') throw new Error('auth down')
+      return resolveUser(email)
+    }
+    await run(deps({ store: s.store, reads, connector, resolveUser: flaky }), { now: at('2026-11-16T11:46:00') })
+    expect(sentTo(connector)).toEqual([['chat-ira', 'ticket', true]])
+    expect((await runAt(s, reads, '2026-11-16T11:51:00')).sent).toEqual([['chat-asha', 'escalation', true]])
+  })
+
+  it('a failed send to the senior is tried again without a second card to the intern', async () => {
+    const reads = fakeReads({ tickets: [ticket({ id: 't1' })], calls })
+    const s = stampedStore(bothChats)
+    s.set(at('2026-11-16T11:46:00'))
+    const connector = fakeConnector((card) => card.kind === 'escalation')
+    await run(deps({ store: s.store, reads, connector, resolveUser }), { now: at('2026-11-16T11:46:00') })
+    expect(sentTo(connector)).toEqual([['chat-ira', 'ticket', true]])
+    expect((await runAt(s, reads, '2026-11-16T11:51:00')).sent).toEqual([['chat-asha', 'escalation', true]])
+  })
+
+  it('with no intern in Teams the senior gets one card', async () => {
+    const s = stampedStore({ 'asha@x.in': chat('chat-asha') })
+    const reads = fakeReads({ tickets: [ticket({ id: 't1' })], calls })
+    expect((await runAt(s, reads, '2026-11-16T11:46:00')).sent).toEqual([['chat-asha', 'ticket', true]])
+    expect((await runAt(s, reads, '2026-11-16T11:51:00')).sent).toEqual([])
+  })
+
+  it('an unpaid bill ticket is alerted too, though it is not waiting on us', async () => {
+    const reads = fakeReads({ bills: [ticket({ id: 't1', ...old })], calls })
+    expect((await runAt(stampedStore(bothChats), reads, '2026-11-16T11:46:00')).sent).toHaveLength(2)
+  })
+
+  it('goes out before every other card', async () => {
+    const tickets = [ticket({ id: 'a', ...old, lastMessageAt: ist('2026-11-16T10:00:00') }), ticket({ id: 't1' })]
+    const { connector } = await runAt(stampedStore({ 'asha@x.in': chat('chat-asha') }), fakeReads({ tickets, calls }), '2026-11-16T12:10:00')
+    expect(connector.sent.map((x) => x.card.id)).toEqual(['t1', 'a'])
+  })
+
+  it('waits for business hours, then goes out at 10:00', async () => {
+    const night = ist('2026-11-16T20:00:00')
+    const reads = fakeReads({ tickets: [ticket({ id: 't1', ...old, lastMessageAt: night })], calls: { t1: night } })
+    const s = stampedStore(bothChats)
+    expect((await runAt(s, reads, '2026-11-16T20:20:00')).sent).toEqual([])
+    expect((await runAt(s, reads, '2026-11-17T10:00:00')).sent).toHaveLength(2)
+  })
+
+  it('two runs at the same time send it once', async () => {
+    const reads = fakeReads({ tickets: [ticket({ id: 't1' })], calls })
+    const s = stampedStore(bothChats)
+    const [x, y] = await Promise.all([runAt(s, reads, '2026-11-16T11:46:00'), runAt(s, reads, '2026-11-16T11:46:00')])
+    expect([...x.sent, ...y.sent].sort()).toEqual([
+      ['chat-asha', 'escalation', true],
+      ['chat-ira', 'ticket', true],
+    ])
+  })
+
+  it('a closed ticket updates the shared card once, through its ticket row', async () => {
+    const row = (kind: NotificationKind, ref: string, action: 'closed' | null): NotificationRow => ({
+      kind, ref_id: ref, client_id: 'c1', channel_id: 'chat-ira', activity_id: 'act-9', sent_at: asked,
+      action, action_by: action ? 'Ira' : null, action_at: action ? asked : null,
+    })
+    const ref = `t1@${asked}#call`
+    const store = fakeStore({ rows: [row('ticket', 't1', 'closed'), row('reminder', ref, null)] })
+    store.recordAction = vi.fn(async () => {})
+    const connector = fakeConnector()
+    connector.update = vi.fn(async () => {})
+    const closed: ClosedTicketCard[] = [
+      { kind: 'reminder', refId: ref, channelId: 'chat-ira', activityId: 'act-9', ticket: ticket({ id: 't1', status: 'closed' }), closedAt: NOW.toISOString(), closedBy: 'person' },
+    ]
+    await run(deps({ store, reads: fakeReads({ closed }), connector }))
+    expect(connector.update).not.toHaveBeenCalled()
+    expect(store.recordAction).toHaveBeenCalledWith('reminder', ref, 'closed', 'shadow', NOW.toISOString())
   })
 })
 

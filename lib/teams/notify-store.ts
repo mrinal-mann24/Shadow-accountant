@@ -7,7 +7,9 @@ import { billsForTickets } from '@/lib/payments/bill-reader'
 import type { TicketBill } from '@/lib/payments/bill-tickets'
 import { isWaitingOnUs } from '@/lib/data/waiting-side'
 import type { ClosedBy } from '@/lib/data/types'
+import { asksForCall } from '@/lib/council/call-request'
 import { clientOnlyInforms, keepsTurnAfter } from '@/lib/council/reply-intent'
+import { istDate } from '@/lib/followups/dates'
 import { isHoldingReply } from '@/lib/followups/prefilter'
 import { effectiveDirection, getTeamNumbers } from '@/lib/team'
 import { isAutoTouchText } from '@/lib/touches/templates'
@@ -44,6 +46,11 @@ export interface NotifyReads {
    * "Ok will check with staff" and the like (onlyInforms). When in doubt a ticket is left out, so its cards go out.
    */
   noReplyNeeded(tickets: WaitingRef[]): Promise<Set<string>>
+  /**
+   * Open tickets that moved since lastMessageSince with a call request nobody has answered: the client asked for a call
+   * on the ticket (asksForCall) and no human on our team wrote in the group since. Unpaid bill tickets are included.
+   */
+  callRequests(clients: PilotClient[], o: { lastMessageSince: string } & ReadWarn): Promise<CallRequest[]>
   /** Ids of the tickets where anyone on our team wrote in the client's group after the client's last message, on any topic. */
   teamWroteSince(tickets: WaitingRef[]): Promise<Set<string>>
   /**
@@ -61,6 +68,12 @@ export interface NotifyReads {
    */
   closedTicketCards(clients: PilotClient[], o: { closedSince: string } & ReadWarn): Promise<ClosedTicketCard[]>
 }
+
+/**
+ * at: the first unanswered request on the latest day the client asked. A request on a later day is a new one, because a
+ * call we made by phone is not visible here.
+ */
+export type CallRequest = { ticket: TicketForCard; at: string }
 
 export type WaitingRef = Pick<TicketForCard, 'id' | 'clientId' | 'lastMessageAt'>
 
@@ -86,6 +99,8 @@ export const REPLY_SCAN_ROWS = 20
 
 /** Messages read per ticket, newest first, to find what the client wrote since our last message. */
 export const WAIT_SCAN_ROWS = 200
+/** Group messages read per client, newest first, to find a call request nobody has answered. */
+export const CALL_SCAN_ROWS = 100
 /** Ticket tags (set by the ticket council) of a client who is unhappy or wants to leave. */
 export const SERIOUS_TAGS = ['escalation', 'complaint'] as const
 
@@ -291,6 +306,52 @@ export function supabaseNotifyReads(db: SupabaseClient<Database>, teamNumbers: (
         }),
       )
       return new Set(ids.filter((id): id is string => id !== null))
+    },
+
+    async callRequests(clients, o) {
+      if (!clients.length) return []
+      const open = await db
+        .from('conversations')
+        .select(TICKET_COLUMNS)
+        .in(
+          'client_id',
+          clients.map((c) => c.clientId),
+        )
+        .eq('status', 'open')
+        .eq('last_message_direction', 'incoming')
+        .gte('last_message_at', o.lastMessageSince)
+        .order('last_message_at', { ascending: true })
+        .limit(MAX_ROWS)
+      fail('call request tickets', open.error)
+      warnIfCapped('call request tickets', open.data, o)
+      const rows = open.data ?? []
+      if (!rows.length) return []
+      const team = await teamNumbers()
+      const ids = new Set(rows.map((r) => r.id))
+      const asked = new Map<string, string>()
+      await Promise.all(
+        [...new Set(rows.map((r) => r.client_id))].map(async (clientId) => {
+          const { data, error } = await db
+            .from('client_messages')
+            .select('body, direction, sender_phone, message_timestamp, conversation_id')
+            .eq('client_id', clientId)
+            .order('message_timestamp', { ascending: false })
+            .limit(CALL_SCAN_ROWS)
+          fail('call requests', error)
+          for (const m of data ?? []) {
+            if (effectiveDirection(m, team) === 'outgoing') {
+              if (isAutoTouchText(m.body)) continue
+              break // someone on our team has written since: every older request is answered
+            }
+            if (!m.conversation_id || !ids.has(m.conversation_id) || !asksForCall(m.body)) continue
+            const newer = asked.get(m.conversation_id)
+            // Newest first: keep going back, but only within the latest day the client asked.
+            if (!newer || istDate(newer) === istDate(m.message_timestamp)) asked.set(m.conversation_id, m.message_timestamp)
+          }
+        }),
+      )
+      const cards = await toCards(rows.filter((r) => asked.has(r.id)), clients)
+      return cards.map((ticket) => ({ ticket, at: asked.get(ticket.id)! }))
     },
 
     async teamWroteSince(tickets) {
