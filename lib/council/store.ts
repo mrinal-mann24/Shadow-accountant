@@ -69,6 +69,8 @@ export interface CouncilStore {
   processingLog(messageIds: string[]): Promise<Map<string, LogRow>>
   /** Up to n messages before msg in the same group (or client when no group), oldest first. */
   recentMessages(msg: PendingMessage, n: number): Promise<PendingMessage[]>
+  /** The client's messages already filed on this ticket after `after`, oldest first, up to 200. */
+  ticketMessagesAfter(clientId: string, conversationId: string, after: string): Promise<PendingMessage[]>
   /**
    * Up to n messages the same sender (sender_phone) sent in the same group (or client) after msg, at most withinMs
    * later, oldest first, any processing state. [] when the sender is unknown. Context only for the council.
@@ -166,6 +168,19 @@ export function supabaseCouncilStore(db: SupabaseClient<Database>): CouncilStore
       return (data ?? [])
         .map((m) => ({ ...m, client_id: m.client_id ?? msg.client_id }))
         .reverse()
+    },
+
+    async ticketMessagesAfter(clientId, conversationId, after) {
+      const { data, error } = await db
+        .from('client_messages')
+        .select(MESSAGE_COLUMNS)
+        .eq('client_id', clientId)
+        .eq('conversation_id', conversationId)
+        .gt('message_timestamp', after)
+        .order('message_timestamp', { ascending: true })
+        .limit(200)
+      fail('later ticket messages', error)
+      return (data ?? []).map((m) => ({ ...m, client_id: m.client_id ?? clientId }))
     },
 
     async followingMessages(msg, withinMs, n) {

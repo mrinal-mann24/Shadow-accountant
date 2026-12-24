@@ -41,6 +41,7 @@ vi.mock('./store', () => ({
 
 import {
   closedCardHandled,
+  CLOSED_HOURS_NOTE,
   ESCALATE_AFTER_MINUTES,
   MAX_SENDS_PER_RUN,
   MAX_UPDATES_PER_RUN,
@@ -54,7 +55,9 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import type { Database } from '@/lib/db/types'
 import { createFakeSupabase } from '@/lib/data/testing/fake-supabase'
 import {
+  isSerious,
   MAX_ROWS,
+  onlyInforms,
   rowLimitWarning,
   supabaseNotifyReads,
   type ClosedTicketCard,
@@ -62,6 +65,7 @@ import {
   type PilotClient,
 } from './notify-store'
 import type { AppUser } from '@/lib/auth/types'
+import { FIRST_TOUCH_OFFICE } from '@/lib/touches/templates'
 import type {
   NotificationKind,
   NotificationRow,
@@ -118,6 +122,8 @@ function fakeReads(o: {
   created?: Record<string, string>
   team?: TeamMessage[]
   closed?: ClosedTicketCard[]
+  /** Tickets where the client only sent a file or an update. */
+  informs?: string[]
 }): NotifyReads {
   const tickets = o.tickets ?? []
   const createdAt = (t: TicketForCard) => o.created?.[t.id] ?? t.openedAt
@@ -139,6 +145,11 @@ function fakeReads(o: {
           clients.some((c) => c.clientId === t.clientId) &&
           t.lastMessageAt >= f.lastMessageSince,
       ),
+    seriousTickets: async (clients) =>
+      tickets.filter((t) => t.status === 'open' && t.lastMessageDirection === 'incoming' && isSerious(t) && clients.some((c) => c.clientId === t.clientId)),
+    noReplyNeeded: async (list) => new Set(list.map((t) => t.id).filter((id) => o.informs?.includes(id))),
+    teamWroteSince: async (list) =>
+      new Set(list.filter((t) => (o.team ?? []).some((m) => m.clientId === t.clientId && m.at > t.lastMessageAt)).map((t) => t.id)),
     // Same rule as the SQL: a team message after the ticket's last client message, on this ticket or not read yet.
     repliedTickets: async (list) =>
       new Set(
@@ -260,6 +271,17 @@ describe('runTeamsNotifyJob closed-ticket cards', () => {
     expect(closedOf(r)).toEqual([{ kind: 'ticket', ref: 't1', client: 'Acme', closedBy: 'ai', status: 'would_update' }])
     expect(update).not.toHaveBeenCalled()
     expect(recordAction).not.toHaveBeenCalled()
+  })
+
+  it('the card of a daily repeat is updated with the waiting time of its message', async () => {
+    const connector = fakeConnector()
+    const update = vi.fn(async () => {})
+    connector.update = update
+    const ref = `t2@${ist('2026-11-12T10:00:00')}#2026-11-14`
+    const r = await run(deps({ store: fakeStore({ chats }), connector, reads: fakeReads({ closed: [closedCard({ refId: ref, kind: 'escalation' })] }) }))
+    expect(r.errors).toEqual([])
+    expect(update).toHaveBeenCalledTimes(1)
+    expect(JSON.stringify(update.mock.calls)).not.toMatch(/NaN|"waitingMinutes":null/)
   })
 
   it('a write run updates each live card in place and records the close, even when nothing new is found', async () => {
@@ -776,6 +798,186 @@ describe('runTeamsNotifyJob waiting tickets', () => {
     const connector = fakeConnector()
     await run(deps({ reads: fakeReads({ tickets: [waitingTicket('2026-11-16T10:00:00')], created }), store, connector }))
     expect(connector.sent.map((s) => s.card.kind)).toEqual(['escalation'])
+  })
+})
+
+describe('fewer cards (specs/teams-cards-less-noise.md)', () => {
+  const at = (local: string) => new Date(ist(local))
+  const internUser = {
+    id: 'i1', email: 'ira@x.in', name: 'Ira', role: 'intern', vaId: null, clientIds: ['c1'],
+  } as unknown as AppUser
+  const withIntern = {
+    store: fakeStore({ chats: { 'ira@x.in': { conversationId: 'chat-ira', serviceUrl: 'https://s/', name: 'Ira', at: '' } } }),
+    resolveUser: async (email: string) => (email === 'ira@x.in' ? internUser : null),
+  }
+
+  it('sends nothing outside Mon to Sat 10:00 to 19:00, and the waiting cards go out at 10:00', async () => {
+    const reads = fakeReads({ tickets: [ticket({ id: 't1', openedAt: ist('2026-11-14T18:30:00'), lastMessageAt: ist('2026-11-14T16:00:00') })] })
+    for (const now of ['2026-11-14T19:05:00', '2026-11-15T12:00:00', '2026-11-16T04:05:00', '2026-11-16T09:59:00']) {
+      const connector = fakeConnector()
+      const res = await run(deps({ store: fakeStore(), reads, connector }), { now: at(now) })
+      expect(connector.sent, now).toEqual([])
+      expect(res.details).toMatchObject({ note: CLOSED_HOURS_NOTE })
+      expect(res.errors).toEqual([])
+    }
+    const connector = fakeConnector()
+    await run(deps({ store: fakeStore(), reads, connector }), { now: at('2026-11-16T10:00:00') })
+    expect(connector.sent.map((s) => s.card.kind)).toEqual(['ticket', 'escalation'])
+  })
+
+  it('a ticket created on Saturday night gets its card on Monday morning; an older one does not', async () => {
+    const reads = fakeReads({
+      tickets: [
+        ticket({ id: 'sat', openedAt: ist('2026-11-14T21:00:00'), lastMessageAt: ist('2026-11-14T21:00:00') }),
+        ticket({ id: 'fri', openedAt: ist('2026-11-13T12:00:00'), lastMessageDirection: 'outgoing' }),
+      ],
+    })
+    const connector = fakeConnector()
+    await run(deps({ store: fakeStore(), reads, connector }), { now: at('2026-11-16T10:00:00') })
+    expect(connector.sent.map((s) => [s.card.kind, s.card.id])).toEqual([['ticket', 'sat']])
+  })
+
+  it('only a file or an update: the senior hears nothing, at 60 or at 120 minutes', async () => {
+    const reads = fakeReads({
+      tickets: [ticket({ id: 't1', openedAt: ist('2026-11-10T11:00:00'), lastMessageAt: ist('2026-11-16T10:00:00') })],
+      informs: ['t1'],
+    })
+    const store = fakeStore()
+    for (const now of ['2026-11-16T11:30:00', '2026-11-16T12:30:00']) {
+      const connector = fakeConnector()
+      const res = await run(deps({ store, reads, connector }), { now: at(now) })
+      expect(connector.sent, now).toEqual([])
+      expect((res.details as { noReplyNeeded: string[] }).noReplyNeeded).toHaveLength(1)
+    }
+  })
+
+  it('only a file or an update, with an intern: the intern gets the reminder, the senior no escalation', async () => {
+    const reads = fakeReads({
+      tickets: [ticket({ id: 't1', openedAt: ist('2026-11-10T11:00:00'), lastMessageAt: ist('2026-11-16T10:00:00') })],
+      informs: ['t1'],
+    })
+    const connector = fakeConnector()
+    await run(deps({ ...withIntern, reads, connector }), { now: at('2026-11-16T12:30:00') })
+    expect(connector.sent.map((s) => [s.conversationId, s.card.kind])).toEqual([['chat-ira', 'reminder']])
+  })
+
+  it('when the messages cannot be read the escalation goes out as usual, with a warning', async () => {
+    const reads: NotifyReads = {
+      ...fakeReads({ tickets: [ticket({ id: 't1', openedAt: ist('2026-11-10T11:00:00'), lastMessageAt: ist('2026-11-16T10:00:00') })] }),
+      noReplyNeeded: async () => {
+        throw new Error('timeout')
+      },
+    }
+    const connector = fakeConnector()
+    const res = await run(deps({ store: fakeStore(), reads, connector }), { now: at('2026-11-16T12:30:00') })
+    expect(connector.sent.map((s) => s.card.kind)).toEqual(['escalation'])
+    expect((res.details as { warnings: string[] }).warnings[0]).toContain('timeout')
+  })
+
+  describe('a serious ticket (tag escalation or complaint)', () => {
+    const serious = (p: Partial<TicketForCard> = {}) =>
+      ticket({ id: 't1', tag: 'escalation', openedAt: ist('2026-11-02T11:00:00'), lastMessageAt: ist('2026-11-16T10:00:00'), ...p })
+    /** The fake store stamps NOW; the job compares days, so stamp each claim with the run's own time. */
+    const stamped = () => {
+      const store = fakeStore()
+      const claim = store.claim
+      let now = NOW
+      store.claim = async (r) => {
+        const ok = await claim(r)
+        if (ok) store.rows.get(`${r.kind}:${r.ref_id}`)!.sent_at = now.toISOString()
+        return ok
+      }
+      return { store, set: (d: Date) => (now = d) }
+    }
+    const days = async (reads: NotifyReads, times: string[]) => {
+      const { store, set } = stamped()
+      const out: [string, unknown, unknown][] = []
+      for (const t of times) {
+        set(at(t))
+        const connector = fakeConnector()
+        await run(deps({ store, reads, connector }), { now: at(t) })
+        for (const s of connector.sent) out.push([t.slice(5, 16), s.card.kind, !!s.card.repeat])
+      }
+      return out
+    }
+
+    it('is escalated, then repeated once each business day, also after 7 days, but not on Sunday', async () => {
+      const got = await days(fakeReads({ tickets: [serious()] }), [
+        '2026-11-16T12:05:00', '2026-11-16T15:00:00', '2026-11-17T10:00:00', '2026-11-17T10:05:00', '2026-11-22T12:00:00', '2026-11-30T10:00:00',
+      ])
+      expect(got).toEqual([
+        ['11-16T12:05', 'escalation', false],
+        ['11-17T10:00', 'escalation', true],
+        ['11-30T10:00', 'escalation', true],
+      ])
+    })
+
+    it('stops when anyone on the team wrote in the group, even if the council put it on another ticket', async () => {
+      const team = [{ clientId: 'c1', at: ist('2026-11-17T09:00:00'), conversationId: 'other', processed: true }]
+      const got = await days(fakeReads({ tickets: [serious()], team }), ['2026-11-18T10:00:00', '2026-11-30T10:00:00'])
+      // Not answered on this ticket, so the first escalation still goes out once; there is no daily repeat after it.
+      expect(got).toEqual([['11-18T10:00', 'escalation', false]])
+    })
+
+    it('when our replies cannot be read, the repeat waits and other cards still go out', async () => {
+      const other = ticket({ id: 't2', openedAt: ist('2026-11-10T11:00:00'), lastMessageAt: ist('2026-11-16T10:00:00') })
+      const reads: NotifyReads = {
+        ...fakeReads({ tickets: [serious({ lastMessageAt: ist('2026-11-02T10:00:00') }), other] }),
+        teamWroteSince: async () => {
+          throw new Error('timeout')
+        },
+      }
+      const connector = fakeConnector()
+      const res = await run(deps({ store: fakeStore(), reads, connector }), { now: at('2026-11-16T12:30:00') })
+      expect(connector.sent.map((s) => s.card.id)).toEqual(['t2'])
+      expect((res.details as { warnings: string[] }).warnings[0]).toContain('timeout')
+    })
+
+    it('a normal ticket is never repeated, and an old one gets no card', async () => {
+      const got = await days(fakeReads({ tickets: [serious({ tag: 'neutral' })] }), ['2026-11-16T12:05:00', '2026-11-17T10:00:00', '2026-11-30T10:00:00'])
+      expect(got.filter(([, kind]) => kind === 'escalation')).toEqual([['11-16T12:05', 'escalation', false]])
+    })
+
+    it('a Start click does not silence it, and a last message that is only a file does not either', async () => {
+      const { store } = stamped()
+      const t = serious({ lastMessageAt: ist('2026-11-16T10:00:00') })
+      store.rows.set('ticket:t1', {
+        kind: 'ticket', ref_id: 't1', client_id: 'c1', channel_id: 'x', activity_id: 'a', sent_at: ist('2026-11-02T11:00:00'),
+        action: 'started', action_by: 'Asha', action_at: ist('2026-11-16T10:30:00'),
+      })
+      const connector = fakeConnector()
+      await run(deps({ store, reads: fakeReads({ tickets: [t], informs: ['t1'] }), connector }), { now: at('2026-11-16T12:30:00') })
+      expect(connector.sent.map((s) => s.card.kind)).toEqual(['escalation'])
+    })
+  })
+})
+
+describe('onlyInforms: what the client wrote since our last message', () => {
+  const TEAM = new Set(['9000000009'])
+  const c = (body: string) => ({ body, direction: 'incoming', sender_phone: '+91 98000 00001' })
+  const us = (body: string) => ({ body, direction: 'incoming', sender_phone: '+91 90000 00009' }) // from a personal number
+  it('files and updates only; one real request among them is enough to need a reply', () => {
+    const photo = c('[File shared: 3AD1.jpg]')
+    expect(onlyInforms([photo, photo, us('Please send the cash book photos')], TEAM, true)).toBe(true)
+    expect(onlyInforms([photo, c('Please file the 3B'), us('Noted')], TEAM, true)).toBe(false)
+    // Asked before our last message: we have written since.
+    expect(onlyInforms([photo, us('Filed, please share the photos'), c('Please file the 3B')], TEAM, true)).toBe(true)
+  })
+  it('"Yes" to our question needs us; "Thanks" does not', () => {
+    expect(onlyInforms([c('Yes'), us('Shall we file GSTR-1?')], TEAM, true)).toBe(false)
+    expect(onlyInforms([c('Thanks'), us('Shall we file GSTR-1?')], TEAM, true)).toBe(true)
+  })
+  it('in doubt it needs a reply: nothing read, or older messages not read', () => {
+    expect(onlyInforms([], TEAM, true)).toBe(false)
+    expect(onlyInforms([c('[File shared: a.jpg]')], TEAM, false)).toBe(false)
+  })
+  it('a holding reply answers nothing: the question before it still needs a reply', () => {
+    const file = c('[File shared: working.xlsx]')
+    expect(onlyInforms([file, us('Will check and revert'), c('Why is GST so high? Please check')], TEAM, true)).toBe(false)
+    expect(onlyInforms([file, us('Will check and revert'), file, us('Shared the GSTR-1')], TEAM, true)).toBe(true)
+  })
+  it('an automatic touch is not our message', () => {
+    expect(onlyInforms([c('[File shared: a.jpg]'), { ...us(FIRST_TOUCH_OFFICE.query) }, c('Please file the 3B')], TEAM, true)).toBe(false)
   })
 })
 

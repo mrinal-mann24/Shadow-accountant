@@ -7,6 +7,9 @@ import { billsForTickets } from '@/lib/payments/bill-reader'
 import type { TicketBill } from '@/lib/payments/bill-tickets'
 import { isWaitingOnUs } from '@/lib/data/waiting-side'
 import type { ClosedBy } from '@/lib/data/types'
+import { clientOnlyInforms, keepsTurnAfter } from '@/lib/council/reply-intent'
+import { isHoldingReply } from '@/lib/followups/prefilter'
+import { effectiveDirection, getTeamNumbers } from '@/lib/team'
 import { isAutoTouchText } from '@/lib/touches/templates'
 import type { TicketForCard } from './types'
 
@@ -31,6 +34,18 @@ export interface NotifyReads {
    * last_message_at >= lastMessageSince.
    */
   waitingTickets(clients: PilotClient[], o: { lastMessageSince: string } & ReadWarn): Promise<TicketForCard[]>
+  /**
+   * The serious ones (SERIOUS_TAGS) the client is still waiting on, however old: they are repeated every day until
+   * someone replies, so they have no lastMessageSince.
+   */
+  seriousTickets(clients: PilotClient[], o: ReadWarn): Promise<TicketForCard[]>
+  /**
+   * Ids of the tickets where nothing the client wrote on the ticket since our last message needs an answer: only files,
+   * "Ok will check with staff" and the like (onlyInforms). When in doubt a ticket is left out, so its cards go out.
+   */
+  noReplyNeeded(tickets: WaitingRef[]): Promise<Set<string>>
+  /** Ids of the tickets where anyone on our team wrote in the client's group after the client's last message, on any topic. */
+  teamWroteSince(tickets: WaitingRef[]): Promise<Set<string>>
   /**
    * Ids of the tickets our team has already answered: a team message in the client's group after the ticket's last
    * client message that the council linked to this ticket, or that the council has not read yet (it runs every 15
@@ -69,6 +84,36 @@ export const MAX_ROWS = 500
  */
 export const REPLY_SCAN_ROWS = 20
 
+/** Messages read per ticket, newest first, to find what the client wrote since our last message. */
+export const WAIT_SCAN_ROWS = 200
+/** Ticket tags (set by the ticket council) of a client who is unhappy or wants to leave. */
+export const SERIOUS_TAGS = ['escalation', 'complaint'] as const
+
+export function isSerious(t: Pick<TicketForCard, 'tag'>): boolean {
+  return (SERIOUS_TAGS as readonly (string | null)[]).includes(t.tag)
+}
+
+type WaitMessage = { body: string | null; direction: string | null; sender_phone: string | null }
+
+/**
+ * True when nothing the client wrote since our last message needs an answer. `newestFirst` are the ticket's messages;
+ * `complete` is false when older ones were not read. Our automatic touches are not a team message here, and a holding
+ * reply ("Will check and revert") answers nothing, so what the client wrote before it still counts.
+ */
+export function onlyInforms(newestFirst: WaitMessage[], team: Set<string>, complete: boolean): boolean {
+  const human = newestFirst.filter((m) => effectiveDirection(m, team) === 'incoming' || !isAutoTouchText(m.body))
+  const isOurs = (m: WaitMessage) => effectiveDirection(m, team) === 'outgoing'
+  const answered = human.findIndex((m) => isOurs(m) && !isHoldingReply(m.body))
+  if (answered < 0 && !complete) return false
+  const since = answered < 0 ? human : human.slice(0, answered)
+  if (since.every(isOurs)) return false
+  return since.every((m, i) => {
+    if (isOurs(m)) return true
+    const before = human.slice(i + 1).find(isOurs)
+    return keepsTurnAfter(before?.body ?? null, m.body) || clientOnlyInforms(m.body)
+  })
+}
+
 /** The warning line for a query that hit MAX_ROWS. */
 export function rowLimitWarning(what: string): string {
   return `${what}: hit the ${MAX_ROWS}-row limit, newest may be missing`
@@ -98,7 +143,7 @@ function fail(where: string, error: { message: string } | null): void {
   if (error) throw new Error(`teams-notify ${where}: ${error.message}`)
 }
 
-export function supabaseNotifyReads(db: SupabaseClient<Database>): NotifyReads {
+export function supabaseNotifyReads(db: SupabaseClient<Database>, teamNumbers: () => Promise<Set<string>> = getTeamNumbers): NotifyReads {
   async function vaNames(ids: string[]): Promise<Map<string, string>> {
     const out = new Map<string, string>()
     if (!ids.length) return out
@@ -132,6 +177,31 @@ export function supabaseNotifyReads(db: SupabaseClient<Database>): NotifyReads {
         slaBreached: r.sla_breached,
       }
     })
+  }
+
+  /** Of these open rows, the tickets the client is waiting on (isWaitingOnUs), as cards. */
+  async function waitingCards(rows: (ConversationRow & { opened_by: string })[], clients: PilotClient[]): Promise<TicketForCard[]> {
+    // The SQL already keeps open tickets where the client spoke last; the shared rule makes the final call, so an
+    // unpaid payment bill (the client's turn even after their "ok") gets no "client waiting" nudge
+    // (specs/payment-bill-tickets.md). A failed bill read keeps the old behaviour rather than drop reminders.
+    let bills = new Map<string, TicketBill>()
+    try {
+      bills = await billsForTickets(
+        db,
+        rows.map((r) => ({ id: r.id, openedAt: r.opened_at, openedBy: r.opened_by })),
+      )
+    } catch (e) {
+      console.error('[teams-notify] bill read failed, unpaid bills not filtered', e)
+    }
+    const waiting = rows.filter((r) =>
+      isWaitingOnUs({
+        status: r.status,
+        openedBy: r.opened_by,
+        lastMessageDirection: r.last_message_direction,
+        bill: bills.get(r.id),
+      }),
+    )
+    return toCards(waiting, clients)
   }
 
   return {
@@ -181,28 +251,65 @@ export function supabaseNotifyReads(db: SupabaseClient<Database>): NotifyReads {
         .limit(MAX_ROWS)
       fail('waiting tickets', error)
       warnIfCapped('waiting tickets', data, o)
-      // The SQL already keeps open tickets where the client spoke last; the shared rule makes the final call, so an
-      // unpaid payment bill (the client's turn even after their "ok") gets no "client waiting" nudge
-      // (specs/payment-bill-tickets.md). A failed bill read keeps the old behaviour rather than drop reminders.
-      const rows = data ?? []
-      let bills = new Map<string, TicketBill>()
-      try {
-        bills = await billsForTickets(
-          db,
-          rows.map((r) => ({ id: r.id, openedAt: r.opened_at, openedBy: r.opened_by })),
+      return waitingCards(data ?? [], clients)
+    },
+
+    async seriousTickets(clients, o) {
+      if (!clients.length) return []
+      const { data, error } = await db
+        .from('conversations')
+        .select(TICKET_COLUMNS)
+        .in(
+          'client_id',
+          clients.map((c) => c.clientId),
         )
-      } catch (e) {
-        console.error('[teams-notify] bill read failed, unpaid bills not filtered', e)
-      }
-      const waiting = rows.filter((r) =>
-        isWaitingOnUs({
-          status: r.status,
-          openedBy: r.opened_by,
-          lastMessageDirection: r.last_message_direction,
-          bill: bills.get(r.id),
+        .eq('status', 'open')
+        .eq('last_message_direction', 'incoming')
+        .in('tag', [...SERIOUS_TAGS])
+        .order('last_message_at', { ascending: true })
+        .limit(MAX_ROWS)
+      fail('serious tickets', error)
+      warnIfCapped('serious tickets', data, o)
+      return waitingCards(data ?? [], clients)
+    },
+
+    async noReplyNeeded(tickets) {
+      if (!tickets.length) return new Set()
+      const team = await teamNumbers()
+      const ids = await Promise.all(
+        tickets.map(async (t) => {
+          const { data, error } = await db
+            .from('client_messages')
+            .select('body, direction, sender_phone')
+            .eq('client_id', t.clientId)
+            .eq('conversation_id', t.id)
+            .order('message_timestamp', { ascending: false })
+            .limit(WAIT_SCAN_ROWS)
+          fail('waiting messages', error)
+          const rows = data ?? []
+          return onlyInforms(rows, team, rows.length < WAIT_SCAN_ROWS) ? t.id : null
         }),
       )
-      return toCards(waiting, clients)
+      return new Set(ids.filter((id): id is string => id !== null))
+    },
+
+    async teamWroteSince(tickets) {
+      if (!tickets.length) return new Set()
+      const team = await teamNumbers()
+      const ids = await Promise.all(
+        tickets.map(async (t) => {
+          const { data, error } = await db
+            .from('client_messages')
+            .select('body, direction, sender_phone')
+            .eq('client_id', t.clientId)
+            .gt('message_timestamp', t.lastMessageAt)
+            .order('message_timestamp', { ascending: true })
+            .limit(WAIT_SCAN_ROWS)
+          fail('team messages', error)
+          return (data ?? []).some((m) => effectiveDirection(m, team) === 'outgoing' && !isAutoTouchText(m.body)) ? t.id : null
+        }),
+      )
+      return new Set(ids.filter((id): id is string => id !== null))
     },
 
     async repliedTickets(tickets) {

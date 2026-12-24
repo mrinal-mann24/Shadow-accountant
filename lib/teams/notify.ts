@@ -1,7 +1,8 @@
 import 'server-only'
 import type { JobResult } from '@/lib/jobs/guard'
 import { appTimezone } from '@/lib/env'
-import { businessMinutesBetween } from '@/lib/metrics/business-time'
+import { istDate } from '@/lib/followups/dates'
+import { businessMinutesBetween, businessWindowStart, inBusinessHours } from '@/lib/metrics/business-time'
 import { createAdminSupabase } from '@/lib/supabase/admin'
 import { cardAttachment, escalationCard, reminderCard, ticketCard } from './cards'
 import { defaultConnector } from './connector'
@@ -10,7 +11,7 @@ import { appUserForCards } from './identity'
 import { loadRoutes } from './routing'
 import { supabaseTeamsStore } from './store'
 import type { ClosedBy } from '@/lib/data/types'
-import { supabaseNotifyReads, type NotifyReads, type PilotClient } from './notify-store'
+import { isSerious, supabaseNotifyReads, type NotifyReads, type PilotClient } from './notify-store'
 import type {
   AdaptiveCard,
   CardHandled,
@@ -27,7 +28,9 @@ import type {
 // teams-notify job (cron every 5 minutes). Posts cards into each person's 1:1 chat with Shadow. New tickets and
 // reminders for client messages waiting on a reply go to the client's interns first; still waiting after
 // ESCALATE_AFTER_MINUTES goes to the senior accountant. With no intern in Teams the senior gets all of them; with no
-// senior either, the Admins do (specs/pilot-changes-2026-12-03.md, part 2). Every card is claimed in teams_notifications before it is sent, so two overlapping runs never send
+// senior either, the Admins do (specs/pilot-changes-2026-12-03.md, part 2). Cards go out only in business hours (Mon to
+// Sat 10:00 to 19:00); a client who only sent a file or an update is not sent to the senior; a serious ticket is
+// repeated once a day until someone replies (specs/teams-cards-less-noise.md). Every card is claimed in teams_notifications before it is sent, so two overlapping runs never send
 // the same card twice; a failed send releases its claim so the next run retries it.
 //
 // Claim before send, the trade-off: a missed card is preferred over a duplicate.
@@ -45,10 +48,10 @@ export const REMIND_AFTER_MINUTES = 60
 export const ESCALATE_AFTER_MINUTES = 120
 /** Cards sent at most per run. The rest wait for the next run. */
 export const MAX_SENDS_PER_RUN = 25
-/** Only tickets created this recently get a "new" card. */
-export const NEW_WINDOW_MS = 2 * 60 * 60_000
-/** A "new" ticket must also have opened this recently, so the 30-day history backfill never floods Teams. */
-export const OPENED_WINDOW_MS = 24 * 60 * 60_000
+/** Only tickets created in the last this many business minutes get a "new" card, so one made at night gets it at 10:00. */
+export const NEW_WINDOW_MINUTES = 2 * 60
+/** Its opening message may be this old when it is created, so the 30-day history backfill never floods Teams. */
+export const OPENED_WINDOW_MS = 22 * 60 * 60_000
 /** Waiting tickets are looked at only when the last client message is this recent. */
 export const WAITING_WINDOW_MS = 7 * 24 * 60 * 60_000
 /** A claimed ticket / reminder / escalation row still without an activity id this long after sent_at is a lost send. */
@@ -61,6 +64,7 @@ export const MAX_UPDATES_PER_RUN = 25
 const HANDLED_ACTIONS: ReadonlySet<NotificationAction> = new Set(['started', 'closed', 'not_ticket', 'reassigned'])
 
 export const NO_CHANNELS_ERROR = 'Nobody has opened the Shadow chat in Teams yet (and no channels are linked), so no cards were sent.'
+export const CLOSED_HOURS_NOTE = 'Cards go out Monday to Saturday, 10:00 to 19:00. They wait for the next run in those hours.'
 export const NO_CONNECTOR_ERROR = 'TEAMS_BOT_APP_ID / TEAMS_BOT_APP_PASSWORD / TEAMS_BOT_TENANT_ID are not set'
 
 export type NotifyDeps = {
@@ -136,15 +140,19 @@ export async function runTeamsNotifyJob(o: { write: boolean; now: Date }, deps: 
   )
   result.written += closedCards.filter((c) => c.status === 'updated').length
   const closedDetail = () => (closedCards.length ? { closedCards } : {})
-  const [fresh, waiting] = await Promise.all([
-    reads.newTickets(clients, {
-      createdSince: iso(nowMs - NEW_WINDOW_MS),
-      openedSince: iso(nowMs - OPENED_WINDOW_MS),
-      warn,
-    }),
-    reads.waitingTickets(clients, { lastMessageSince: iso(nowMs - WAITING_WINDOW_MS), warn }),
-  ])
   const warningsDetail = () => (warnings.length ? { warnings } : {})
+  if (!inBusinessHours(o.now, tz)) {
+    result.details = { clients: clients.length, cards: [], note: CLOSED_HOURS_NOTE, ...closedDetail(), ...warningsDetail() }
+    return result
+  }
+  const createdSince = businessWindowStart(o.now, NEW_WINDOW_MINUTES, tz).getTime()
+  const [fresh, recent, serious] = await Promise.all([
+    reads.newTickets(clients, { createdSince: iso(createdSince), openedSince: iso(createdSince - OPENED_WINDOW_MS), warn }),
+    reads.waitingTickets(clients, { lastMessageSince: iso(nowMs - WAITING_WINDOW_MS), warn }),
+    reads.seriousTickets(clients, { warn }),
+  ])
+  const recentIds = new Set(recent.map((t) => t.id))
+  const waiting = [...recent, ...serious.filter((t) => !recentIds.has(t.id))]
   result.processed = fresh.length + waiting.length
   const found = { newTickets: fresh.length, waitingTickets: waiting.length }
   // Nothing new and nothing waiting: skip the role lookups (they cost a few reads per stored chat).
@@ -217,6 +225,25 @@ export async function runTeamsNotifyJob(o: { write: boolean; now: Date }, deps: 
     .filter((w) => w.minutes >= REMIND_AFTER_MINUTES)
   const answered = overdue.length ? await reads.repliedTickets(overdue.map((w) => w.t)) : new Set<string>()
   const due = overdue.filter((w) => !answered.has(w.t.id))
+  // A serious ticket already escalated on an earlier day (or too old for the normal cards) is repeated once a day,
+  // until anyone on our team writes in the group or the ticket is closed. A Start click does not stop it.
+  const today = istDate(o.now.toISOString())
+  const repeats = new Map<string, string>()
+  for (const w of due) {
+    if (!isSerious(w.t)) continue
+    const first = await rows('escalation', w.ref)
+    if (!recentIds.has(w.t.id) || (first && istDate(first.sent_at) < today)) repeats.set(w.ref, `${w.ref}#${today}`)
+  }
+  const repeated = due.filter((w) => repeats.has(w.ref)).map((w) => w.t)
+  let wroteSince = new Set<string>()
+  try {
+    if (repeated.length) wroteSince = await reads.teamWroteSince(repeated)
+  } catch (e) {
+    // Not known whether we replied: the daily repeats wait for the next run, every other card goes out.
+    warn(`team replies could not be read, daily repeats wait for the next run: ${message(e)}`)
+    wroteSince = new Set(repeated.map((t) => t.id))
+  }
+  const noReplyNeeded: string[] = []
   const refs = due.map((w) => w.ref)
   const [sentReminders, sentEscalations] = await Promise.all([
     store.sentRefs('reminder', refs),
@@ -228,34 +255,51 @@ export async function runTeamsNotifyJob(o: { write: boolean; now: Date }, deps: 
     staleRefs(rows, 'escalation', [...sentEscalations].filter((r) => escalationDue.has(r)), nowMs),
   ])
   let accountants: { vaId: string; name: string }[] | null = null
+  const planEscalation = async (w: (typeof due)[number], ref: string, stale: Map<string, string> | undefined, repeat: boolean) => {
+    const to = routeTo('senior', w.t)
+    if (to === 'held') return // A role lookup failed: this card waits for the next run.
+    if (!to.targets.length) {
+      unroutable.push(`escalation ${ref} (${w.t.clientName})`)
+      return
+    }
+    accountants ??= (await store.accountants()).map((a) => ({ vaId: a.vaId, name: a.name }))
+    const list = accountants
+    const waitingMinutes = Math.floor(w.minutes)
+    plan.push({
+      kind: 'escalation',
+      refs: [ref],
+      clientId: w.t.clientId,
+      clientName: w.t.clientName,
+      targets: to.targets,
+      build: () => escalationCard(w.t, { siteUrl: site, waitingMinutes, ref, accountants: list, team: to.team, repeat }),
+      stale,
+    })
+  }
   for (const w of due) {
+    const repeatRef = repeats.get(w.ref)
+    if (repeatRef) {
+      if (wroteSince.has(w.t.id)) continue
+      const row = await rows('escalation', repeatRef)
+      if (!row || isStale(row, nowMs)) await planEscalation(w, repeatRef, row ? new Map([[repeatRef, row.sent_at]]) : undefined, true)
+      continue
+    }
     // With no intern in Teams the reminder and the escalation reach the same person: once it is due, the escalation is enough.
     const onlyEscalation = escalationDue.has(w.ref) && !routes.interns(w.t.clientId).length
-    const needReminder = !onlyEscalation && (!sentReminders.has(w.ref) || staleReminders.has(w.ref))
-    const needEscalation = escalationDue.has(w.ref) && (!sentEscalations.has(w.ref) || staleEscalations.has(w.ref))
+    let needReminder = !onlyEscalation && (!sentReminders.has(w.ref) || staleReminders.has(w.ref))
+    let needEscalation = escalationDue.has(w.ref) && (!sentEscalations.has(w.ref) || staleEscalations.has(w.ref))
     if (!needReminder && !needEscalation) continue
-    if (await handledSince(rows, w.t, w.ref)) continue
-    const waitingMinutes = Math.floor(w.minutes)
-    if (needEscalation) {
-      const to = routeTo('senior', w.t)
-      if (to === 'held') {
-        // A role lookup failed: this card waits for the next run.
-      } else if (!to.targets.length) {
-        unroutable.push(`escalation ${w.ref} (${w.t.clientName})`)
-      } else {
-        accountants ??= (await store.accountants()).map((a) => ({ vaId: a.vaId, name: a.name }))
-        const list = accountants
-        plan.push({
-          kind: 'escalation',
-          refs: [w.ref],
-          clientId: w.t.clientId,
-          clientName: w.t.clientName,
-          targets: to.targets,
-          build: () => escalationCard(w.t, { siteUrl: site, waitingMinutes, ref: w.ref, accountants: list, team: to.team }),
-          stale: pick(staleEscalations, w.ref),
-        })
-      }
+    if (await handledSince(rows, w.t, w.ref)) {
+      if (!isSerious(w.t)) continue
+      needReminder = false // someone is on it, but the senior still hears about an unhappy client
     }
+    // The client only sent a file or an update: the interns still hear once (someone must open the file), the senior does not.
+    if (!isSerious(w.t) && (needEscalation || !routes.interns(w.t.clientId).length) && (await informsOnly(reads, w.t, warn))) {
+      noReplyNeeded.push(`${w.ref} (${w.t.clientName})`)
+      needEscalation = false
+      if (!routes.interns(w.t.clientId).length && !routes.internsUnknown(w.t.clientId)) needReminder = false
+    }
+    const waitingMinutes = Math.floor(w.minutes)
+    if (needEscalation) await planEscalation(w, w.ref, pick(staleEscalations, w.ref), false)
     if (needReminder) {
       const to = routeTo('first', w.t)
       if (to === 'held') {
@@ -316,6 +360,7 @@ export async function runTeamsNotifyJob(o: { write: boolean; now: Date }, deps: 
     found,
     cards,
     deferred: deferred.length ? { count: deferred.length, cards: deferred } : undefined,
+    ...(noReplyNeeded.length ? { noReplyNeeded } : {}),
     ...(held.length ? { held: { reason: 'a Teams role lookup failed; retried next run', cards: held } } : {}),
     ...closedDetail(),
     ...warningsDetail(),
@@ -375,7 +420,8 @@ async function refreshClosedCards(
       const url = serviceUrlFor(c.channelId)
       if (!url) throw new Error('no Teams service URL is saved for this chat')
       const handled = closedCardHandled(c.closedBy, c.closedAt)
-      const waitedFrom = c.refId.includes('@') ? c.refId.slice(c.refId.indexOf('@') + 1) : c.ticket.lastMessageAt
+      // '<ticket>@<message time>' or, for a daily repeat, '<ticket>@<message time>#<day>'.
+      const waitedFrom = c.refId.includes('@') ? c.refId.slice(c.refId.indexOf('@') + 1).split('#')[0] : c.ticket.lastMessageAt
       const waitingMinutes = Math.max(0, Math.floor(businessMinutesBetween(new Date(waitedFrom), new Date(c.closedAt), o.tz)))
       let card: AdaptiveCard
       if (c.kind === 'ticket') card = ticketCard(c.ticket, { siteUrl: o.site, handled })
@@ -398,6 +444,16 @@ async function refreshClosedCards(
 /** One reminder / escalation per client message: the ref changes when the client writes again. */
 function waitRef(t: TicketForCard): string {
   return `${t.id}@${new Date(t.lastMessageAt).toISOString()}`
+}
+
+/** noReplyNeeded for one ticket. A failed read counts as "needs a reply": an extra card is better than a lost one. */
+async function informsOnly(reads: NotifyReads, t: TicketForCard, warn: (line: string) => void): Promise<boolean> {
+  try {
+    return (await reads.noReplyNeeded([t])).has(t.id)
+  } catch (e) {
+    warn(`messages of ticket ${t.id} could not be read, its cards go out as usual: ${message(e)}`)
+    return false
+  }
 }
 
 type RowReader = (kind: NotificationKind, ref: string) => Promise<NotificationRow | null>
@@ -459,6 +515,9 @@ async function handledSince(rows: RowReader, t: TicketForCard, ref: string): Pro
   )
 }
 
+/** One teams_notifications row a card stands for. A grouped follow-up card carries several, of either kind. */
+export type CardClaim = { kind: NotificationKind; ref: string }
+
 /**
  * Posts one card to every target (every intern of the client, one 1:1 chat or channel, or every escalation chat). One claim row per ref covers
  * all copies: its channel_id and activity_id are those of the first copy that went out (the copy the bot refreshes
@@ -466,20 +525,21 @@ async function handledSince(rows: RowReader, t: TicketForCard, ref: string): Pro
  * copy went out the claims are released so the next run retries; when some did, the failures are reported only.
  */
 export async function sendToTargets(
-  o: { kind: NotificationKind; refs: string[]; clientId: string; label: string; targets: DeliveryTarget[]; card: (claimed: string[]) => AdaptiveCard },
+  o: { claims: CardClaim[]; clientId: string; label: string; targets: DeliveryTarget[]; card: (claimed: string[]) => AdaptiveCard },
   store: TeamsStore,
   connector: TeamsConnector,
   errors: string[],
   countAttempt: () => void,
 ): Promise<'sent' | 'already_sent' | 'failed'> {
-  const claimed: string[] = []
+  const claimed: CardClaim[] = []
+  const what = o.claims.map((c) => `${c.kind} ${c.ref}`).join(', ')
   try {
-    for (const ref of o.refs) {
-      if (await store.claim({ kind: o.kind, ref_id: ref, client_id: o.clientId, channel_id: o.targets[0].id })) claimed.push(ref)
+    for (const c of o.claims) {
+      if (await store.claim({ kind: c.kind, ref_id: c.ref, client_id: o.clientId, channel_id: o.targets[0].id })) claimed.push(c)
     }
     if (!claimed.length) return 'already_sent'
     countAttempt()
-    const activity = cardAttachment(o.card(claimed))
+    const activity = cardAttachment(o.card(claimed.map((c) => c.ref)))
     let first: { target: DeliveryTarget; id: string } | null = null
     const failures: string[] = []
     for (const target of o.targets) {
@@ -492,30 +552,30 @@ export async function sendToTargets(
     }
     // Nothing went out: one error line, and the claims are released below.
     if (!first) throw new Error(failures.join('; '))
-    for (const f of failures) errors.push(`${o.kind} ${o.refs.join(',')} (${o.label}) copy to ${f}`)
+    for (const f of failures) errors.push(`${what} (${o.label}) copy to ${f}`)
     // A card is out: keep the claims even if saving the activity id fails, so it is never sent twice.
     // The claim named the first target; when that copy failed, point the row at the chat that has the card.
     const moveTo = first.target.id === o.targets[0].id ? undefined : first.target.id
-    for (const ref of claimed) {
+    for (const { kind, ref } of claimed) {
       // Tried twice: a row left without an activity id looks like a lost send and would be posted again to everyone.
       try {
-        await store.setActivityId(o.kind, ref, first.id, moveTo)
+        await store.setActivityId(kind, ref, first.id, moveTo)
       } catch {
         try {
-          await store.setActivityId(o.kind, ref, first.id, moveTo)
+          await store.setActivityId(kind, ref, first.id, moveTo)
         } catch (e) {
-          errors.push(`save activity id ${o.kind} ${ref}: ${message(e)}`)
+          errors.push(`save activity id ${kind} ${ref}: ${message(e)}`)
         }
       }
     }
     return 'sent'
   } catch (e) {
-    errors.push(`${o.kind} ${o.refs.join(',')} (${o.label}): ${message(e)}`)
-    for (const ref of claimed) {
+    errors.push(`${what} (${o.label}): ${message(e)}`)
+    for (const { kind, ref } of claimed) {
       try {
-        await store.release(o.kind, ref)
+        await store.release(kind, ref)
       } catch (r) {
-        errors.push(`release ${o.kind} ${ref}: ${message(r)}`)
+        errors.push(`release ${kind} ${ref}: ${message(r)}`)
       }
     }
     return 'failed'
@@ -542,7 +602,7 @@ async function sendOne(
     return 'failed'
   }
   return sendToTargets(
-    { kind: p.kind, refs: p.refs, clientId: p.clientId, label: p.clientName, targets: p.targets, card: p.build },
+    { claims: p.refs.map((ref) => ({ kind: p.kind, ref })), clientId: p.clientId, label: p.clientName, targets: p.targets, card: p.build },
     store,
     connector,
     errors,

@@ -1,6 +1,6 @@
 // Labelled eval set for the follow-up extractor (extract.ts) and the prefilter (prefilter.ts). Pure, no secrets.
 // Realistic WhatsApp lines (English, Hinglish, typos); names and numbers are made up.
-// Labels follow the decisions at the top of prompt.ts. Every team case uses TODAY = 2026-11-18 (a Wednesday), so
+// Labels follow the decisions at the top of prompt.ts. Team cases use TODAY = 2026-11-18 (a Wednesday) unless they set their own, so
 // tomorrow = 2026-11-19, Friday = 2026-11-20, coming Saturday (EOW) = 2026-11-21, Monday = 2026-11-23.
 // Expected items are short key phrases; scoreCase compares loosely (item count and keyword overlap, due_date exact).
 import type { ClientExtraction, DeliveryCheck, EtaCheck, FollowUpKind, OpenItem, ScanMessage, TeamExtraction } from './types'
@@ -110,6 +110,28 @@ export const EVAL_CASES: EvalCase[] = [
     kind: 'team',
     input: 'Ji sir parso tak payroll process ho jayega',
     expected: team([P('payroll', '2026-11-20')]),
+  },
+
+  // Deadlines given as "before <the day it is needed>", and offers to help "in case of any query" (24 Dec 2026).
+  { id: 'x01-before-date', kind: 'team', today: '2026-12-22', input: 'We will upgrade your TallyPrime before 1st January sir', expected: team([P('upgrade TallyPrime', '2026-12-31')]) },
+  {
+    id: 'x02-before-live',
+    kind: 'team',
+    today: '2026-12-22',
+    input: 'The new invoice format is to be used from 1st January. We will test it once before using it live.',
+    expected: team([P('test invoice format', '2026-12-31')]),
+  },
+  { id: 'x03-before-month', kind: 'team', today: '2026-12-22', input: 'We will take the Tally backup before January', expected: team([P('Tally backup', '2026-12-31')]) },
+  { id: 'x04-by-date-unchanged', kind: 'team', today: '2026-12-22', input: 'We will share the stock report by 28th December', expected: team([P('stock report', '2026-12-28')]) },
+  { id: 'x05-in-case-of-query', kind: 'team', today: '2026-12-21', input: 'Received the invoices, thank you. Will revert back to you in case of any query.', expected: NONE },
+  { id: 'x06-if-anything-needed', kind: 'team', today: '2026-12-21', input: 'Noted sir, we will let you know if anything else is needed', expected: NONE },
+  {
+    id: 'x07-check-and-let-know-still-a-promise',
+    kind: 'team',
+    today: '2026-12-21',
+    context: [{ id: 'm-x07a', from: 'client', body: 'Is the TDS on rent already paid for November?', at: '2026-12-21T05:00:00Z' }],
+    input: 'We will check and let you know sir',
+    expected: team([P('TDS on rent')]),
   },
 
   // ------------------------------------------------------------ team: negatives

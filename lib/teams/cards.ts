@@ -242,11 +242,15 @@ export function escalationCard(
     accountants: { vaId: string; name: string }[]
     handled?: CardHandled
     team?: boolean
+    /** The daily repeat of a serious ticket nobody has replied to (specs/teams-cards-less-noise.md). */
+    repeat?: boolean
   },
 ): AdaptiveCard {
   const body = ticketBody(
     t,
-    `Escalation: ${safe(t.clientName, 120)} waiting ${formatWaiting(o.waitingMinutes)}`,
+    o.repeat
+      ? `Still no reply: ${safe(t.clientName, 120)} waiting since ${formatIst(t.lastMessageAt)}`
+      : `Escalation: ${safe(t.clientName, 120)} waiting ${formatWaiting(o.waitingMinutes)}`,
     [['Last message', formatIst(t.lastMessageAt)]],
   )
   const open = openUrl('Open in Shadow', ticketUrl(o.siteUrl, t.clientId, t.id))
@@ -513,6 +517,53 @@ function followUpHeading(v: FollowUpView, what: FollowUpWhat, client: string): s
   }
 }
 
+/** 'Asked 3 days ago, reminder 2'. */
+function chaseLine(v: FollowUpView, ref: string, now: Date): string {
+  const ago = timeAgo(v.sourceAt, now)
+  // Cycle-aware chase refs are cycle * 10 + k (k = reminder 1..3), so a new cycle after Extend gets new refs.
+  const raw = followUpRefParts(ref, v.id)?.n ?? 0
+  const refN = raw >= 10 ? raw % 10 : raw
+  const n = refN > 0 ? refN : Math.max(1, v.reminderCount)
+  return `${ago ? `Asked ${ago}, ` : ''}reminder ${n}`
+}
+
+export type FollowUpCardItem = { view: FollowUpView; what: FollowUpWhat; ref: string }
+
+/** Items listed on one grouped card; the rest are a count, with the full list in Shadow. */
+export const MAX_GROUP_ITEMS = 10
+const MAX_GROUP_ITEM_TEXT = 140
+
+/** Most urgent first. */
+const GROUP_SECTIONS: { title: string; has: (i: FollowUpCardItem) => boolean; detail: (i: FollowUpCardItem, now: Date) => string }[] = [
+  { title: 'Client asked again', has: (i) => i.what === 'repeat', detail: (i) => `asked ${formatIst(i.view.sourceAt)}` },
+  { title: 'Promise missed', has: (i) => i.what === 'missed' && i.view.kind !== 'document', detail: (i) => `was due ${formatIst(i.view.dueAt)}` },
+  { title: 'Promise due today', has: (i) => i.what === 'due', detail: (i) => `due ${formatIst(i.view.dueAt)}` },
+  { title: 'Document still not received', has: (i) => i.what === 'missed' && i.view.kind === 'document', detail: (i, now) => `asked ${timeAgo(i.view.sourceAt, now)}` },
+  { title: 'Chase document', has: (i) => i.what === 'chase', detail: (i, now) => chaseLine(i.view, i.ref, now).replace(/^A/, 'a') },
+]
+
+/**
+ * All of one client's follow-up alerts for one person on a single card (specs/teams-cards-less-noise.md). A list with
+ * one link to the client's follow-ups in Shadow: no Done buttons, because a click would act on one item of many.
+ */
+export function followUpGroupCard(items: FollowUpCardItem[], o: { siteUrl: string; now?: Date }): AdaptiveCard {
+  const now = o.now ?? new Date()
+  const v = items[0].view
+  const body: unknown[] = [heading(`${items.length} follow-ups: ${safe(v.clientName, 120)}`)]
+  let left = MAX_GROUP_ITEMS
+  for (const s of GROUP_SECTIONS) {
+    const found = items.filter(s.has)
+    if (!found.length || left <= 0) continue
+    body.push(text(found.length > 1 ? `${s.title} (${found.length})` : s.title, { weight: 'Bolder', spacing: 'Medium' }))
+    for (const i of found.slice(0, left)) body.push(text(`• ${safe(i.view.item, MAX_GROUP_ITEM_TEXT)}, ${s.detail(i, now)}`, { spacing: 'Small' }))
+    left -= Math.min(left, found.length)
+  }
+  const hidden = items.length - (MAX_GROUP_ITEMS - left)
+  if (hidden > 0) body.push(text(`and ${hidden} more in Shadow`, { isSubtle: true }))
+  body.push(facts([['Accountant', plainText(v.vaName?.trim()) || 'Not assigned']]))
+  return card(body, [openUrl('Open in Shadow', followUpsUrl(o.siteUrl, v.clientId))])
+}
+
 function followUpHandledLabel(v: FollowUpView, action: FollowUpHandled['action']): string {
   const repeat = v.kind === 'repeat_ask'
   if (action === 'done') return repeat ? 'Marked answered' : 'Marked done'
@@ -542,14 +593,7 @@ export function followUpCard(
   const body: unknown[] = [heading(followUpHeading(v, o.what, safe(v.clientName, 120)))]
   const item = safe(v.item, MAX_ITEM)
   if (item) body.push(text(item, { weight: 'Bolder' }))
-  if (o.what === 'chase') {
-    const ago = timeAgo(v.sourceAt, o.now ?? new Date())
-    // Cycle-aware chase refs are cycle * 10 + k (k = reminder 1..3), so a new cycle after Extend gets new refs.
-    const raw = followUpRefParts(o.ref, v.id)?.n ?? 0
-    const refN = raw >= 10 ? raw % 10 : raw
-    const n = refN > 0 ? refN : Math.max(1, v.reminderCount)
-    body.push(text(`${ago ? `Asked ${ago}, ` : ''}reminder ${n}`, { isSubtle: true }))
-  }
+  if (o.what === 'chase') body.push(text(chaseLine(v, o.ref, o.now ?? new Date()), { isSubtle: true }))
   body.push(
     facts([
       ['Due', formatIst(v.dueAt)],

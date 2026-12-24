@@ -1,5 +1,5 @@
-// Used ONLY by the "first reply in business hours" metric (lib/metrics). The SLA and health score use clock
-// time, 24x7 (decided 17 Nov 2026: accountants work any time).
+// Used by the "first reply in business hours" metric (lib/metrics) and by the Teams card jobs (waiting time, and cards
+// only in business hours). The SLA and health score use clock time, 24x7 (decided 17 Nov 2026: accountants work any time).
 // Business-hours arithmetic. Business hours: Monday to Saturday, 10:00 to 19:00 in the given timezone.
 // Public holidays are NOT handled (they count as business days).
 
@@ -85,4 +85,21 @@ export function businessMinutesBetween(a: Date, b: Date, timezone: string): numb
     cursor += 86_400_000
   }
   return total / 60_000
+}
+
+/** Mon to Sat, 10:00 to 19:00 in the timezone: the only time Teams cards go out. */
+export function inBusinessHours(now: Date, timezone: string): boolean {
+  return businessMinutesBetween(now, new Date(now.getTime() + 1), timezone) > 0
+}
+
+const WINDOW_STEP_MS = 15 * 60_000
+
+/**
+ * The start of a "last `minutes`" window that also covers the closed time inside it: on Monday 10:05 the last 120 minutes
+ * start on Saturday afternoon. In the middle of a business day it is simply `minutes` ago. Accurate to 15 minutes.
+ */
+export function businessWindowStart(now: Date, minutes: number, timezone: string): Date {
+  let start = now.getTime() - minutes * 60_000
+  while (businessMinutesBetween(new Date(start - WINDOW_STEP_MS), now, timezone) <= minutes) start -= WINDOW_STEP_MS
+  return new Date(start)
 }

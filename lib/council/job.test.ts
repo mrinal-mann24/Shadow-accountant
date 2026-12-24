@@ -104,6 +104,9 @@ function fakeStore(init: {
     async recentMessages(m) {
       return init.messages.filter((x) => x.message_timestamp < m.message_timestamp)
     },
+    async ticketMessagesAfter(clientId, conversationId, after) {
+      return init.messages.filter((x) => x.client_id === clientId && x.conversation_id === conversationId && x.message_timestamp > after)
+    },
     async followingMessages(m, withinMs, n) {
       const at = Date.parse(m.message_timestamp)
       return init.messages
@@ -779,6 +782,45 @@ describe('whose turn after a message (specs/ticket-reply-state.md)', () => {
     expect(patch).toMatchObject({ last_message_at: '2026-11-16T09:00:00Z', message_count: 4 })
     expect(patch).not.toHaveProperty('last_message_direction')
     expect(convs.find((c) => c.id === 'conv-1')?.last_message_direction).toBe('outgoing')
+  })
+
+  /** A message already filed on conv-1. */
+  const onTicket = (id: string, at: string, body: string, ours = false) =>
+    msg(id, at, body, { conversation_id: 'conv-1', ...(ours ? { sender_phone: '9876543210' } : {}) })
+
+  it('a message saved late does not change a turn settled later (23 Dec 2026, AJ Metalware escalated at 4:05 AM)', async () => {
+    // Our reply (16:13) is already the ticket's last message; the nightly catch-up then saves the client's 12:48 message.
+    const reply = '2026-11-15T10:43:00Z'
+    const late = msg('m1', '2026-11-15T07:18:00Z', 'n give all sale n purchase figure')
+    const convs = [conv('conv-1', { last_message_at: reply, last_message_direction: 'outgoing' })]
+    const { store, writes } = fakeStore({ messages: [late, onTicket('r1', reply, 'Shared both figures', true)], conversations: convs })
+    await runCouncilJob({ write: true, limit: 25 }, deps(store, voter(vote('continue', 'conv-1'), vote('continue', 'conv-1'))))
+    expect(writes.updated[0][1]).toMatchObject({ last_message_at: reply, message_count: 4 })
+    expect(writes.updated[0][1]).not.toHaveProperty('last_message_direction')
+    expect(writes.updated[0][1]).not.toHaveProperty('sla_breached')
+
+    // The other way round: our earlier reply saved late does not hide the client's newer message.
+    const ours = msg('m2', '2026-11-15T07:18:00Z', 'Sharing the GSTR-1 now', { sender_phone: '9876543210' })
+    const waiting = fakeStore({ messages: [ours, onTicket('r2', reply, 'Please file the 3B also')], conversations: [conv('conv-1', { last_message_at: reply, last_message_direction: 'incoming' })] })
+    await runCouncilJob({ write: true, limit: 25 }, deps(waiting.store, voter(vote('continue', 'conv-1'), vote('continue', 'conv-1'))))
+    expect(waiting.writes.updated[0][1]).not.toHaveProperty('last_message_direction')
+  })
+
+  it("a late request nobody answered still puts the ticket on us, also when the client's later Thanks was filed first", async () => {
+    // Our reply 10:00, the request 14:00 (missed live), "Thanks" 15:00 kept the turn with us having replied.
+    const convs = [conv('conv-1', { last_message_at: '2026-11-15T09:30:00Z', last_message_direction: 'outgoing' })]
+    const late = msg('m1', '2026-11-15T08:30:00Z', 'Please file the 3B')
+    const { store, writes } = fakeStore({ messages: [late, onTicket('x1', '2026-11-15T09:30:00Z', 'Thanks')], conversations: convs })
+    await runCouncilJob({ write: true, limit: 25 }, deps(store, voter(vote('continue', 'conv-1'), vote('continue', 'conv-1'))))
+    expect(writes.updated[0][1]).toMatchObject({ last_message_direction: 'incoming', last_message_at: '2026-11-15T09:30:00Z' })
+  })
+
+  it('our late reply takes the ticket off us when the client only said thanks after it', async () => {
+    const convs = [conv('conv-1', { last_message_at: '2026-11-15T09:30:00Z', last_message_direction: 'incoming' })]
+    const late = msg('m1', '2026-11-15T08:30:00Z', 'GSTR-3B is filed', { sender_phone: '9876543210' })
+    const { store, writes } = fakeStore({ messages: [late, onTicket('x1', '2026-11-15T09:30:00Z', 'Thanks')], conversations: convs })
+    await runCouncilJob({ write: true, limit: 25 }, deps(store, voter(vote('continue', 'conv-1'), vote('continue', 'conv-1'))))
+    expect(writes.updated[0][1]).toMatchObject({ last_message_direction: 'outgoing' })
   })
 
   it('a client promise keeps the direction on continue, close and reopen', async () => {

@@ -13,6 +13,12 @@ vi.mock('@/lib/teams/cards', () => ({
     kind: o.kind,
     readOnly: o.readOnly,
   }),
+  followUpGroupCard: (items: { view: { id: string }; what: string; ref: string }[]) => ({
+    type: 'AdaptiveCard',
+    version: '1.5',
+    body: [],
+    group: items.map((i) => [i.view.id, i.what]),
+  }),
   cardAttachment: (card: unknown) => ({
     type: 'message',
     attachments: [{ contentType: 'application/vnd.microsoft.card.adaptive', content: card }],
@@ -53,6 +59,7 @@ vi.mock('@/lib/team', async (importActual) => ({
 }))
 
 import { askApproval, setApprovalCards } from '@/lib/touches/nudge-approval'
+import { inBusinessHours } from '@/lib/metrics/business-time'
 import { emptyNudgeLedger } from '@/lib/touches/nudge-plan'
 import type { TouchMode } from '@/lib/touches/types'
 import {
@@ -63,7 +70,6 @@ import {
   SKIPPED_NOTE,
   TEAM_CONTEXT,
   UPLOAD_OVERLAP_MS,
-  inBusinessHours,
   normaliseItem,
   runFollowUpsJob,
   sameItem,
@@ -328,7 +334,7 @@ function viewsOf(store: FakeStore) {
     store.rows
       .filter((r) => ids.includes(r.id))
       .map((r) => {
-        const c = CLIENTS.find((x) => x.client_id === r.client_id)!
+        const c = CLIENTS.find((x) => x.client_id === r.client_id) ?? { client_name: r.client_id, va_id: 'va1' }
         return {
           id: r.id,
           clientId: r.client_id,
@@ -853,7 +859,7 @@ describe('Teams sends', () => {
     const e = env({ store: fakeStore({ rows: asks(1) }), teams: fakeTeams({ map }) })
     const res = await run(e)
     expect(e.connector.sent.map((s) => s.conversationId)).toEqual(['ch-esc'])
-    expect(res.errors).toEqual([expect.stringMatching(/Accountant va1 \(va1\) has not opened Shadow in Teams: 1 follow-up card/)])
+    expect(res.errors).toEqual([expect.stringMatching(/Accountant va1 \(va1\) has not opened Shadow in Teams: 1 follow-up\(s\) sent/)])
   })
 
   it("the intern hears first and the senior gets the escalation; both cards are read-only", async () => {
@@ -883,28 +889,78 @@ describe('Teams sends', () => {
     ])
   })
 
-  it('a client with no intern in Teams: the senior gets the chase, and one card (not two) for a repeat ask', async () => {
+  it('a client with no intern in Teams: the senior gets one card with the chase and the repeat ask', async () => {
     const chase = row({ id: 'd1', kind: 'document', due_at: ist('2026-11-18T10:00:00') })
     const e = env({ store: fakeStore({ rows: [...asks(1), chase] }), teams: fakeTeams({ map: MAP }) })
     const res = await run(e)
     expect(res.errors).toEqual([])
-    expect(e.connector.sent.map((s) => [s.conversationId, s.card.kind, s.card.what]).sort()).toEqual([
-      ['ch-va1', 'escalation', 'repeat'],
-      ['ch-va1', 'reminder', 'chase'],
-    ])
+    expect(e.connector.sent.map((s) => [s.conversationId, s.card.group])).toEqual([['ch-va1', [['r0', 'repeat'], ['d1', 'chase']]]])
+    // Each item keeps its own claim and its own mark.
+    expect([...e.teams.rows.keys()].map((k) => k.split(':').slice(0, 4).join(':'))).toEqual(['escalation:fu:r0:repeat', 'reminder:fu:d1:chase'])
     expect(e.store.rows.find((r) => r.id === 'r0')!.escalated_at).not.toBeNull()
+    expect(e.store.rows.find((r) => r.id === 'd1')!.reminder_count).toBe(1)
   })
 
-  it('at most 25 cards a run; a half-sent pair is finished next run', async () => {
-    const e = env({ store: fakeStore({ rows: asks(15) }) })
+  it('at most 25 cards a run; the rest go out next run', async () => {
+    const rows = Array.from({ length: 30 }, (_, i) => row({ id: `r${i}`, kind: 'repeat_ask', client_id: `x${i}` }))
+    const e = env({ store: fakeStore({ rows }) })
     const res = await run(e)
     expect(MAX_SENDS_PER_RUN).toBe(25)
     expect(e.connector.sent).toHaveLength(25)
     expect(res.details).toMatchObject({ alerts: { deferred: 5 } })
-    expect(e.store.rows.filter((r) => r.escalated_at).length).toBe(12)
+    expect(e.store.rows.filter((r) => r.escalated_at).length).toBe(25)
     await run(e)
     expect(e.connector.sent).toHaveLength(30)
     expect(e.store.rows.every((r) => r.escalated_at)).toBe(true)
+  })
+
+  describe('one card per client and person (specs/teams-cards-less-noise.md)', () => {
+    const chases = (ids: string[], client = 'c1') => ids.map((id) => row({ id, kind: 'document', client_id: client, due_at: ist('2026-11-18T10:00:00') }))
+
+    it('four documents of one request are one card; another client gets its own; the next run repeats nothing', async () => {
+      const e = env({ store: fakeStore({ rows: [...chases(['may', 'sep', 'oct', 'nov']), ...chases(['bank'], 'c2')] }) })
+      const res = await run(e)
+      expect(e.connector.sent.map((s) => [s.conversationId, s.card.group ?? s.card.id])).toEqual([
+        ['a:radha', ['may', 'sep', 'oct', 'nov'].map((id) => [id, 'chase'])],
+        ['a:radha', 'bank'],
+      ])
+      expect(res.details).toMatchObject({ alerts: { cardsToSend: 2 } })
+      expect(e.store.rows.every((r) => r.reminder_count === 1)).toBe(true)
+      await run(e)
+      expect(e.connector.sent).toHaveLength(2)
+    })
+
+    it('a failed group card releases every claim and marks nothing, and the next run sends it again', async () => {
+      let fail = true
+      const e = env({ store: fakeStore({ rows: chases(['a', 'b']) }), connector: fakeConnector((c) => fail && !!c.group) })
+      const res = await run(e)
+      expect(e.teams.rows.size).toBe(0)
+      expect(res.errors).toEqual([expect.stringMatching(/reminder fu:a:chase:\d+, reminder fu:b:chase:\d+ \(Acme\): Teams said 502/)])
+      expect(e.store.rows.every((r) => r.reminder_count === 0)).toBe(true)
+      fail = false
+      await run(e)
+      expect(e.connector.sent.map((s) => s.card.group)).toEqual([[['a', 'chase'], ['b', 'chase']]])
+      expect(e.store.rows.every((r) => r.reminder_count === 1)).toBe(true)
+    })
+
+    it('a repeat ask whose reminder failed is not marked; the next run sends only the reminder', async () => {
+      let fail = true
+      const e = env({ store: fakeStore({ rows: asks(1) }), connector: fakeConnector((c) => fail && c.kind === 'reminder') })
+      await run(e)
+      expect(e.store.rows[0].escalated_at).toBeNull()
+      fail = false
+      await run(e)
+      expect(e.connector.sent.map((s) => s.card.kind)).toEqual(['escalation', 'reminder'])
+      expect(e.store.rows[0].escalated_at).not.toBeNull()
+    })
+
+    it('an item another run already sent is left out of the card', async () => {
+      const e = env({ store: fakeStore({ rows: chases(['a', 'b', 'c']) }) })
+      const ref = followUpRef('b', 'chase', cyc(ist('2026-11-18T10:00:00')) * 10 + 1)
+      await e.teams.claim({ kind: 'reminder', ref_id: ref, client_id: 'c1', channel_id: 'x' })
+      await run(e)
+      expect(e.connector.sent.map((s) => s.card.group)).toEqual([[['a', 'chase'], ['c', 'chase']]])
+    })
   })
 
   it('no channel map: a note, no error, statuses still update', async () => {
@@ -1473,7 +1529,7 @@ describe('client confirmations close follow-ups (specs/followups-closing.md)', (
 describe('no chase card for a document in a reminder approval card (specs/followup-approval.md)', () => {
   const doc = (id: string, p: Partial<FollowUpRow> = {}) => row({ id, kind: 'document', due_at: ist('2026-11-18T19:00:00'), created_at: ist('2026-11-16T11:00:00'), ...p })
   const asks = (o: Record<string, string>) => ({ approvalAsks: async () => new Map(Object.entries(o).map(([id, local]) => [id, ist(local)])) })
-  const chased = (e: Env) => e.connector.sent.map((s) => [s.card.id, s.card.what])
+  const chased = (e: Env) => e.connector.sent.flatMap((s) => (s.card.group as string[][] | undefined) ?? [[s.card.id, s.card.what]])
   const THU = new Date(ist('2026-11-19T10:05:00'))
 
   it('skips only the document that was asked about, and records nothing for it', async () => {

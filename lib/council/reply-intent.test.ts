@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { MAX_INTENT_CHARS, clientReplyIntent, keepsTurnAfter, teamAskedClient, type ClientReplyIntent } from './reply-intent'
+import { MAX_INTENT_CHARS, clientReplyIntent, keepsTurnAfter, clientOnlyInforms, teamAskedClient, type ClientReplyIntent } from './reply-intent'
 
 // Eval set: real-style client messages from Indian SMB WhatsApp groups (English, Hinglish, a little Hindi).
 // Each row: [message, expected intent, why]. Tricky negatives are the reason this set exists: a wrong 'ack' or
@@ -191,4 +191,49 @@ describe('keepsTurnAfter (a bare yes to our question is an answer)', () => {
     expect(keepsTurnAfter(null, 'Why is GST different')).toBe(false)
     expect(keepsTurnAfter('GSTR-3B filed', '[Image]')).toBe(false)
   })
+})
+
+describe('clientOnlyInforms: nobody is waiting for an answer (Teams cards only)', () => {
+  it.each([
+    '[File shared: 3AD1.jpg]',
+    '[File shared: a.jpg] [File shared: b.pdf]',
+    '[File shared: x.jpg] Rs.3240/- trfd towards MSME invoice pymt.',
+    '[File shared: working.xlsx] credit note',
+    'https://drive.google.com/file/d/1Qkz/view?usp=drive_link @919800000001 HDFC Credit Card Statement',
+    'Ok will check with staff',
+    'Ok will try',
+    'Processed today',
+    'Documents sent via email to @919800000001 and @919800000002',
+    'Will share by Friday',
+  ])('informs: %s', (body) => expect(clientOnlyInforms(body)).toBe(true))
+
+  it.each([
+    '',
+    null,
+    'Yes',
+    '[Voice note]',
+    '[File shared: a.jpg] Good afternoon Sir. Kindly do the needful.',
+    '[File shared: a.pdf] Invoice for Amanda, should i share or you will share?',
+    '[File shared: a.jpg] Post this entry',
+    '[File shared: a.pdf] GST notice',
+    '[File shared: GST_demand_notice.pdf]',
+    '[File shared: a.pdf] Create e-way bill today',
+    '[File shared: a.xlsx] Salary to be processed today',
+    '[File shared: a.xlsx] Payment to be done by today',
+    'Payment to be done by today',
+    '[File shared: a.pdf] Income tax intimation',
+    '[File shared: a.pdf] TDS certificate awaited',
+    '[File shared: a.pdf] amount mismatch',
+    '[File shared: a.pdf] Approved',
+    'https://meet.google.com/abc-defg-hij',
+    'Please file the 3b to avoid the penalty',
+    'Make sale invoice name of shri sai ram steel',
+    'A commitment charge has been debited again',
+    'We will move to another accountant',
+    'We will stop the service from January',
+    'Haven’t rec the link yet',
+    'Will send. Also add the Dec invoice',
+    '?',
+    'Because i have few things that i shall need help with',
+  ])('needs a reply: %s', (body) => expect(clientOnlyInforms(body)).toBe(false))
 })

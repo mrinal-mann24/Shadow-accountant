@@ -247,20 +247,30 @@ function clauses(source: string): Clause[] {
  * A promise, conservatively: every clause is an ack, courtesy or a promise made only of promise words, and at least
  * one clause is a promise. A clause soft-joined to a promise may be a bare action ("Will check and revert").
  */
-function isPromise(source: string): boolean {
+function isPromise(source: string, inVocab = inPromiseVocab, isCommitment = isPromiseClause): boolean {
   let promised = false
   let prev: 'ack' | 'courtesy' | 'promise' | null = null
   for (const c of clauses(source)) {
     let kind: 'ack' | 'courtesy' | 'promise'
     if (isAckWords(c.w)) kind = 'ack'
     else if (c.w.every((x) => COURTESY.has(x))) kind = 'courtesy'
-    else if (!c.w.every(inPromiseVocab)) return false
-    else if (isPromiseClause(c.w) || (c.continues && prev === 'promise' && c.w.some((x) => ACTIONS.has(x)))) kind = 'promise'
+    else if (!c.w.every(inVocab)) return false
+    else if (isCommitment(c.w) || (c.continues && prev === 'promise' && c.w.some((x) => ACTIONS.has(x)))) kind = 'promise'
     else return false
     prev = kind
     if (kind === 'promise') promised = true
   }
   return promised
+}
+
+/** A question, a request, an instruction or a problem: the wording blockers of clientReplyIntent. */
+function asksOrWorries(w: string[], joined: string): boolean {
+  if (isQuestion(w, joined)) return true
+  if (w.some((x) => REQUEST_WORDS.has(x)) || hasPhrase(joined, REQUEST_PHRASES)) return true
+  // "Check karke bataunga": a Hinglish promise often starts with the English verb.
+  const hinglishFuture = w.some((x) => HINGLISH_FUTURE.has(x)) || hasPhrase(joined, HINGLISH_FUTURE_PHRASES)
+  if (isImperative(w) && !hinglishFuture) return true
+  return w.some((x) => CONCERN_WORDS.has(x))
 }
 
 /**
@@ -279,13 +289,8 @@ export function clientReplyIntent(body: string | null | undefined): ClientReplyI
   // No words: emojis only. "👍", "🙏🏻" are acks; "😡" or "..." need a reply.
   if (!w.length) return ANY_EMOJI.test(text) && !otherEmoji ? 'ack' : 'needs_reply'
   const joined = ` ${w.join(' ')} `
-  const hinglishFuture = w.some((x) => HINGLISH_FUTURE.has(x)) || hasPhrase(joined, HINGLISH_FUTURE_PHRASES)
 
-  if (isQuestion(w, joined)) return 'needs_reply'
-  if (w.some((x) => REQUEST_WORDS.has(x)) || hasPhrase(joined, REQUEST_PHRASES)) return 'needs_reply'
-  // "Check karke bataunga": a Hinglish promise often starts with the English verb.
-  if (isImperative(w) && !hinglishFuture) return 'needs_reply'
-  if (w.some((x) => CONCERN_WORDS.has(x))) return 'needs_reply'
+  if (asksOrWorries(w, joined)) return 'needs_reply'
 
   if (otherEmoji) return 'needs_reply'
   if (isAckWords(w)) return 'ack'
@@ -327,4 +332,63 @@ export function keepsTurnAfter(prevTeamBody: string | null | undefined, body: st
   if (intent === 'needs_reply') return false
   if (intent === 'promise' || !teamAskedClient(prevTeamBody)) return true
   return words((body ?? '').normalize('NFKC')).some((x) => CLOSING_ACK.has(x))
+}
+
+/** va-bot's tag for a shared file, and links to a file in a shared drive (a meeting link is not one). */
+const FILE_TAG = /\[File shared: [^\]\n]*\]/giu
+const FILE_LINK = /https?:\/\/(?:(?:drive|docs)\.google\.com|[\w-]+\.sharepoint\.com|1drv\.ms|onedrive\.live\.com|(?:www\.)?dropbox\.com|we\.tl)\/\S*/giu
+const MENTION = /@\d{8,}/gu
+/**
+ * The only words a caption may use to be a label ("HDFC statement for Nov", "Rs 3240 trfd towards MSME invoice"), next to
+ * FILLER, COMPLETION, months and numbers. Anything else (a name, a verb, "today", "awaited") may carry a request.
+ */
+const LABEL_WORDS = set(`
+  bill bills invoice invoices statement statements bank credit debit card note notes voucher vouchers receipt receipts
+  challan challans ledger ledgers report reports register registers sales sale purchase purchases expense expenses
+  salary payroll stock inventory cash book petty rent agreement gst gstr gstr1 gstr3b tds tcs itr form pan aadhaar msme
+  tally backup excel pdf sheet copy copies photo photos image scan file files document documents doc docs data working
+  summary list month year fy date dated number rs inr amount amt total trfd transfer towards pymt payments account acc
+  upi neft rtgs imps cheque attached enclosed herewith fyi reference ref of in hdfc icici sbi axis kotak baroda canara
+  idfc indusind pnb federal`)
+const NUMBER = /^\d+(?:st|nd|rd|th)?$/u
+/** A file name that is trouble by itself ("GST demand notice.pdf"): someone senior should see it. */
+const FILE_TROUBLE = set('notice demand scrutiny summons legal blocked suspended terminate termination cancellation')
+
+function isLabel(w: string[]): boolean {
+  // "Approved" with a file answers our question.
+  if (w.includes('approved')) return false
+  return w.every((x) => LABEL_WORDS.has(x) || FILLER.has(x) || COMPLETION.has(x) || MONTH.test(x) || NUMBER.test(x))
+}
+
+/** Words that may also sit in a client's plain update ("Ok will check with staff", "Documents sent via email to ..."). */
+const UPDATE_EXTRA = set('staff team manager office with them him her try ask via through drive folder whatsapp group processed')
+
+function isUpdateClause(w: string[]): boolean {
+  return isPromiseClause(w) || w.some((x) => COMPLETION.has(x) || x === 'processed')
+}
+
+/**
+ * The client only sends or tells us something, so nobody is waiting for an answer: a file or a file link with at most a
+ * label, or a short update on their side ("Ok will check with staff", "Documents sent via email"). Used only to decide
+ * who gets a Teams card (specs/teams-cards-less-noise.md): the ticket itself stays on us, as clientReplyIntent says.
+ * Conservative like the rest of this file: any question, request, problem or unknown word means it is not "only informs".
+ * A bare ack returns false here, because it can answer our question: use keepsTurnAfter for those.
+ */
+export function clientOnlyInforms(body: string | null | undefined): boolean {
+  const source = (body ?? '').normalize('NFKC')
+  const rest = source.replace(FILE_TAG, ' ').replace(FILE_LINK, ' ')
+  const shared = rest !== source
+  if ((source.match(FILE_TAG) ?? []).some((tag) => words(tag.replace(/_/gu, ' ')).some((x) => FILE_TROUBLE.has(x)))) return false
+  const told = rest.replace(MENTION, ' ').replace(CONTRACTED_FUTURE, '$1 will')
+  const text = told.replace(/\s+/gu, ' ').trim()
+  if (!text) return shared
+  if (BRACKET_TAG.test(text) || text.length > MAX_INTENT_CHARS || QUESTION_MARK.test(text)) return false
+  if (ANY_EMOJI.test(text.replace(ACK_EMOJI, ''))) return false
+  const w = words(told)
+  const joined = ` ${w.join(' ')} `
+  // "Payment to be done by today" is work for us.
+  if (asksOrWorries(w, joined) || joined.includes(' to be ')) return false
+  if (shared) return isLabel(w)
+  if (isAckWords(w)) return false
+  return isPromise(told, (x) => inPromiseVocab(x) || UPDATE_EXTRA.has(x), isUpdateClause)
 }

@@ -49,6 +49,11 @@ Tickets showed "client waiting", "SLA breached" and "Needs you now" when nothing
 The 120 character limit: acks and promises on WhatsApp are short (the longest eval promise is 50 characters). Past about
 two lines a message usually carries new information or a second point, so the team should see it as owed.
 
+**Late messages** (24 Dec 2026): a message older than the ticket's last one (saved by va-bot's nightly catch-up) does not
+change whose turn it is when a later message on the ticket already settled it: for the client's message, any later reply
+of ours; for our message, a later client message that needs a reply. A later "Thanks" settles nothing. Teams cards use a wider rule on top of this one
+(`specs/teams-cards-less-noise.md`).
+
 **Answer to our question** (`keepsTurnAfter(prevTeamBody, body)`, pure, in `lib/council/reply-intent.ts`): when the team
 message the client is answering asks something (a `?`, or please, pls, kindly, confirm, approve, share, revert, shall
 we, should we, can we, can you, let us know, go ahead ...; `teamAskedClient`), a bare approval ("Yes", "Ok", "haan",

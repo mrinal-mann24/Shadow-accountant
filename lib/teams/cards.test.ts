@@ -6,6 +6,8 @@ import {
   cardAttachment,
   escalationCard,
   followUpCard,
+  followUpGroupCard,
+  MAX_GROUP_ITEMS,
   followUpRefParts,
   formatIst,
   formatRemindAt,
@@ -649,5 +651,46 @@ describe('Shadow Issues cards', () => {
     const c = issueUpdateCard(i, { kind: 'comment', by: 'Eng', note: 'Shipped today' }, { siteUrl: 'https://shadow.test' })
     expect(JSON.stringify(c.body)).toContain('Eng wrote:')
     expect(JSON.stringify(c.body)).toContain('Shipped today')
+  })
+})
+
+describe('followUpGroupCard: one card per client (specs/teams-cards-less-noise.md)', () => {
+  const now = new Date('2026-11-18T06:30:00Z')
+  const lines = (c: AdaptiveCard) => (c.body as { text?: string }[]).map((b) => b.text).filter((t): t is string => !!t)
+
+  it('lists every item under its section, most urgent first, with one Open in Shadow button', () => {
+    const c = followUpGroupCard(
+      [
+        { view: { ...doc, id: 'd1', item: 'May bank statement' }, what: 'chase', ref: followUpRef('d1', 'chase', 20410 * 10 + 2) },
+        { view: { ...doc, id: 'd2', item: 'June bank statement' }, what: 'chase', ref: followUpRef('d2', 'chase', 20410 * 10 + 1) },
+        { view: { ...fu, id: 'p1', item: 'GST working' }, what: 'missed', ref: followUpRef('p1', 'missed') },
+        { view: { ...repeat, id: 'r1' }, what: 'repeat', ref: followUpRef('r1', 'repeat') },
+      ],
+      { siteUrl: SITE, now },
+    )
+    const t = lines(c)
+    expect(t[0]).toMatch(/^4 follow-ups: /)
+    expect(t.filter((x) => !x.startsWith('•')).slice(1)).toEqual(['Client asked again', 'Promise missed', 'Chase document (2)'])
+    expect(t.find((x) => x.includes('May bank statement'))).toMatch(/reminder 2$/)
+    expect(t.find((x) => x.includes('GST working'))).toContain('was due')
+    expect((c.actions as { type: string }[]).map((a) => a.type)).toEqual(['Action.OpenUrl'])
+  })
+
+  it('a long list is cut, and the count of the rest is right', () => {
+    const items = Array.from({ length: MAX_GROUP_ITEMS + 4 }, (_, i) => ({
+      view: { ...(i % 2 ? doc : fu), id: `x${i}`, item: `Item ${i}` },
+      what: i % 2 ? ('chase' as const) : ('due' as const),
+      ref: followUpRef(`x${i}`, i % 2 ? 'chase' : 'due', 1),
+    }))
+    const t = lines(followUpGroupCard(items, { siteUrl: SITE, now }))
+    expect(t.filter((x) => x.startsWith('•'))).toHaveLength(MAX_GROUP_ITEMS)
+    expect(t).toContain('and 4 more in Shadow')
+    // A first section that fills the card exactly must not hide the count of the next one.
+    const full = Array.from({ length: MAX_GROUP_ITEMS + 5 }, (_, i) =>
+      i < MAX_GROUP_ITEMS
+        ? { view: { ...repeat, id: `r${i}` }, what: 'repeat' as const, ref: followUpRef(`r${i}`, 'repeat') }
+        : { view: { ...doc, id: `d${i}` }, what: 'chase' as const, ref: followUpRef(`d${i}`, 'chase', 1) },
+    )
+    expect(lines(followUpGroupCard(full, { siteUrl: SITE, now }))).toContain('and 5 more in Shadow')
   })
 })

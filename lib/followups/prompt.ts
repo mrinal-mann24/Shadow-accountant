@@ -7,9 +7,11 @@
 //     "GSTR-3B will be filed by 20th", "kal tak bhej dunga"). "Will check and revert" / "will get back" IS a
 //     promise (item "Check and revert on <topic>", usually no date). A bare "will check", "checking", "noted",
 //     "ok sir", "sure" is NOT a promise: there is no deliverable.
+//   * An offer that may never be needed ("will revert in case of any query", "will let you know if anything is needed")
+//     is not a promise (24 Dec 2026, Horizon: it was marked missed and escalated).
 //   * Work already done ("filed", "here is", "attached") is never a promise.
 //   * due_date is resolved against `today` (the IST date of the message). Vague timing ("in few days", "soon",
-//     "shortly", "next week") gives null. Dates that describe a period ("ledger till 31.10.2026") are not due dates.
+//     "shortly", "next week") gives null. "Before 1st January" is due the day before (24 Dec 2026, KRRD). Dates that describe a period ("ledger till 31.10.2026") are not due dates.
 //   * A document request is one concrete document asked FROM the client, one item per document (lists are split).
 //     Questions, confirmations, OTPs, passwords and logins are never document requests.
 //   * A repeat ask is a client asking AGAIN about something already asked earlier in the given context, or about an
@@ -45,6 +47,7 @@ You read ONE NEW MESSAGE written by OUR TEAM, with the recent messages before it
    - Yes: "will share the dashboard", "GSTR-3B will be filed by 20th", "we will give this by tommo" (use the context to name what "this" is), "kal tak bhej dunga", "will update the books by Monday".
    - "will check and revert", "will get back to you", "will let you know" ARE promises: item "Check and revert on <topic>", due_date usually null.
    - Not promises: a bare "will check", "checking", "noted", "ok sir", "sure", greetings, thanks, and anything already done ("filed", "here is", "attached", "sent").
+   - Not promises: offers that depend on something that may never happen, "will revert back to you in case of any query", "will let you know if anything else is needed", "will call if required". Nothing is owed. ("Will check and let you know" is still a promise.)
    - One promise per deliverable. "Will complete the entries and send the ledger tomorrow" is two promises with the same date.
    - item starts with a verb: "Share ...", "File ...", "Send ...", "Complete ...", "Check and revert on ...".
 2. document_requests: concrete documents our team asks the client to send (statements, invoices, bills, ledgers, registers, receipts, Form 16, PAN or Aadhaar copies, agreements, challans).
@@ -61,6 +64,7 @@ Due dates (due_date, format YYYY-MM-DD, or null). TODAY is the IST date of the n
    - "EOW", "end of week", "this week": the coming Saturday (TODAY if TODAY is Saturday).
    - "in 2 days", "within 3 days": TODAY plus that many days.
    - "25th", "by 25th": the 25th of this month if not yet past, else of next month. "25/11", "25.11", "25-11" are day/month (Indian format).
+   - "before 1st January", "before January", or work to be ready before something that starts on a date in the message ("to be used from 1st January, we will test it before using it live"): the day before that date (31 December). "by 28th" stays the 28th.
    - Vague timing ("in few days", "soon", "shortly", "asap", "next week") or no timing: null.
    - A date that describes a period or a statement range ("till 31.10.2026", "for October") is NOT a due date.
    - due_time: "HH:MM" (24 hour) only when a clock time is stated ("by 5 pm" is "17:00"), else null.

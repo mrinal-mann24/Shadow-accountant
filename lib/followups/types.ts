@@ -20,6 +20,7 @@
 //   4. alert  (Teams, lib/teams), only 10:00 to 19:00 IST Monday to Saturday: promise due today -> reminder;
 //             promise past due -> missed (at any hour) + escalation; document open 2+ business days -> chase
 //             reminder (max 3, every 2 business days, none while a reminder approval card asks about it), then escalation after the same rest; repeat ask -> escalation.
+//             All alerts for one client and person go on one card (specs/teams-cards-less-noise.md).
 //             Never alert for items created from history (older than 24 h): the job sets escalated_at on them, with
 //             no card, so they are not read for alerts again.
 

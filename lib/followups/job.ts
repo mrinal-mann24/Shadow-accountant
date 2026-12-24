@@ -1,10 +1,10 @@
 import 'server-only'
 import type { JobResult } from '@/lib/jobs/guard'
 import { appTimezone } from '@/lib/env'
-import { businessMinutesBetween } from '@/lib/metrics/business-time'
+import { businessMinutesBetween, inBusinessHours } from '@/lib/metrics/business-time'
 import { effectiveDirection, getTeamNumbers } from '@/lib/team'
 import { isClientFile } from '@/lib/data/documents'
-import { followUpCard } from '@/lib/teams/cards'
+import { followUpCard, followUpGroupCard } from '@/lib/teams/cards'
 import { appUserForCards } from '@/lib/teams/identity'
 import { sendToTargets } from '@/lib/teams/notify'
 import { loadRoutes } from '@/lib/teams/routing'
@@ -58,8 +58,8 @@ import {
 //      same item fails again on a later run it is skipped and reported, so one bad item never blocks a client.
 //      One client gets at most CLIENT_BUDGET_MS a run, and clients with a backlog go last, so big loads of old
 //      messages never block the others.
-//   2. alert: statuses (promise past due -> missed, at any hour) and Teams cards (business hours only), claimed in
-//      teams_notifications before they are sent (same claim-before-send pattern as lib/teams/notify.ts), at most
+//   2. alert: statuses (promise past due -> missed, at any hour) and Teams cards (business hours only, one card per client
+//      and person listing all its items), claimed in teams_notifications before they are sent (same claim-before-send pattern as lib/teams/notify.ts), at most
 //      MAX_SENDS_PER_RUN a run and none after ALERT_BUDGET_MS.
 // A dry run writes nothing and calls no model: it lists the messages the prefilter would send to the model and
 // the cards existing rows would get.
@@ -167,11 +167,6 @@ function message(e: unknown): string {
 
 /** Thrown by the guarded model before a call when the time budget is spent. Not an item failure. */
 class BudgetStop extends Error {}
-
-/** Mon to Sat, 10:00 to 19:00 in tz (the same window as lib/metrics/business-time). */
-export function inBusinessHours(now: Date, tz: string): boolean {
-  return businessMinutesBetween(now, new Date(now.getTime() + 1), tz) > 0
-}
 
 // Duplicate items: ./dedupe.ts (pure), re-exported for the tests.
 export { normaliseItem, sameItem } from './dedupe'
@@ -881,30 +876,33 @@ async function runAlerts(
     return { targets: routes.escalations(), team: false }
   }
 
+  // One card per client and person (specs/teams-cards-less-noise.md): everything this run has to tell the same chats about
+  // the same client is grouped. Each item keeps its own claim, so nothing is told twice and a failed card is retried whole.
+  type GroupItem = { task: Task; card: PlannedCard; view: FollowUpView; outcome: FollowUpCardOutcome }
+  type Group = { clientId: string; clientName: string; targets: DeliveryTarget[]; team: boolean; items: GroupItem[] }
   const cards: FollowUpCardOutcome[] = []
-  let attempts = 0
-  let deferred = 0
-  let budgetDeferred = 0
+  const groups = new Map<string, Group>()
+  /** Tasks with a card that did not go out: not marked reminded / escalated, so the next run tries again. */
+  const incomplete = new Set<Task>()
   for (const t of tasks) {
     const v = views.get(t.row.id)
     if (!v) {
       result.errors.push(`follow-up ${t.row.id}: not found for its card`)
+      incomplete.add(t)
       continue
     }
-    let complete = true
     // With no intern in Teams both cards of a repeat ask would reach the same person: the escalation alone is enough.
     const cardsToSend = routes.interns(v.clientId).length || routes.internsUnknown(v.clientId) ? t.cards : t.cards.filter((c) => t.cards.length === 1 || c.route === 'senior')
     for (const p of cardsToSend) {
       const to = route(p, v)
       if (to === 'held') {
-        // Not marked reminded / escalated, so the next run tries again.
-        complete = false
+        incomplete.add(t)
         continue
       }
       const { targets, team } = to
       if (!targets.length) {
         unroutable.push(`${p.kind} ${p.ref} (${v.clientName})`)
-        complete = false
+        incomplete.add(t)
         continue
       }
       const outcome: FollowUpCardOutcome = {
@@ -917,60 +915,72 @@ async function runAlerts(
         status: 'would_send',
       }
       cards.push(outcome)
-      if (attempts >= MAX_SENDS_PER_RUN) {
-        outcome.status = 'deferred'
-        deferred++
-        complete = false
-        continue
+      const key = JSON.stringify([v.clientId, ...targets.map((x) => x.id)])
+      const group = groups.get(key) ?? { clientId: v.clientId, clientName: v.clientName, targets, team, items: [] }
+      group.items.push({ task: t, card: p, view: v, outcome })
+      groups.set(key, group)
+    }
+  }
+
+  let attempts = 0
+  let deferred = 0
+  let budgetDeferred = 0
+  for (const g of groups.values()) {
+    const settle = (status: FollowUpCardOutcome['status']) => {
+      for (const i of g.items) {
+        i.outcome.status = status
+        if (status !== 'sent' && status !== 'already_sent') incomplete.add(i.task)
       }
-      if (!o.write) {
-        attempts++
-        continue
-      }
-      if (overAlertBudget()) {
-        outcome.status = 'deferred'
-        budgetDeferred++
-        complete = false
-        continue
-      }
-      outcome.status = await sendToTargets(
-        {
-          kind: p.kind,
-          refs: [p.ref],
-          clientId: v.clientId,
-          label: v.clientName,
-          targets,
+    }
+    if (attempts >= MAX_SENDS_PER_RUN) {
+      deferred++
+      settle('deferred')
+      continue
+    }
+    if (!o.write) {
+      attempts++
+      continue
+    }
+    if (overAlertBudget()) {
+      budgetDeferred++
+      settle('deferred')
+      continue
+    }
+    const status = await sendToTargets(
+      {
+        claims: g.items.map((i) => ({ kind: i.card.kind, ref: i.card.ref })),
+        clientId: g.clientId,
+        label: g.clientName,
+        targets: g.targets,
+        card: (claimed) => {
+          const items = g.items.filter((i) => claimed.includes(i.card.ref))
+          if (items.length > 1) return followUpGroupCard(items.map((i) => ({ view: i.view, what: i.card.what, ref: i.card.ref })), { siteUrl: site, now: o.now })
           // kind must equal the teams_notifications kind claimed (the card buttons record clicks on that row).
           // To the client's own team: Open in Shadow only. A fallback to the Admins keeps the buttons.
-          card: () =>
-            followUpCard(v, {
-              siteUrl: site,
-              what: p.what,
-              ref: p.ref,
-              kind: p.kind,
-              readOnly: team,
-            }),
+          const { card, view } = items[0]
+          return followUpCard(view, { siteUrl: site, what: card.what, ref: card.ref, kind: card.kind, readOnly: g.team })
         },
-        teamsStore,
-        connector!,
-        result.errors,
-        () => attempts++,
-      )
-      if (outcome.status === 'sent') result.written++
-      if (outcome.status !== 'sent' && outcome.status !== 'already_sent') complete = false
-    }
-    if (o.write && complete) {
-      try {
-        if (t.mark === 'reminded') await store.markReminded(t.row.id, nowIso)
-        else await store.markEscalated(t.row.id, nowIso)
-      } catch (e) {
-        result.errors.push(`mark ${t.mark} ${t.row.id}: ${message(e)}`)
-      }
+      },
+      teamsStore,
+      connector!,
+      result.errors,
+      () => attempts++,
+    )
+    settle(status)
+    if (status === 'sent') result.written++
+  }
+  for (const t of o.write ? tasks : []) {
+    if (incomplete.has(t)) continue
+    try {
+      if (t.mark === 'reminded') await store.markReminded(t.row.id, nowIso)
+      else await store.markEscalated(t.row.id, nowIso)
+    } catch (e) {
+      result.errors.push(`mark ${t.mark} ${t.row.id}: ${message(e)}`)
     }
   }
 
   for (const [, u] of unlinked) {
-    result.errors.push(`Accountant ${u.name} has not opened Shadow in Teams: ${u.count} follow-up card(s) sent to the escalation chats instead.`)
+    result.errors.push(`Accountant ${u.name} has not opened Shadow in Teams: ${u.count} follow-up(s) sent to the escalation chats instead.`)
   }
   if (unroutable.length) {
     result.errors.push(`Nowhere to send in Teams (the person must open the Shadow chat once): ${unroutable.join('; ')}`)
@@ -979,6 +989,7 @@ async function runAlerts(
   return {
     alerts: {
       ...summary,
+      cardsToSend: groups.size,
       cards,
       ...(deferred ? { deferred } : {}),
       ...(budgetDeferred ? { stoppedAtBudget: budgetDeferred } : {}),

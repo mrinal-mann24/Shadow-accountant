@@ -301,6 +301,7 @@ export async function runCouncilJob(
           store, m, client, direction: ctx.message.direction, convs: [...convs.open, ...convs.recentlyClosed],
           ra, rb, a, b, final, at: now().toISOString(),
           prevTeamBody: teamMessageBefore(recent, final.targetConversationId, team),
+          team,
         })
         await store.upsertLog({
           message_id: m.message_id,
@@ -364,14 +365,33 @@ function keepsTurn(direction: 'incoming' | 'outgoing', body: string | null | und
   return direction === 'incoming' && keepsTurnAfter(prevTeamBody, body)
 }
 
+/**
+ * For a message saved late (va-bot's nightly catch-up), older than what the ticket already holds: true when a later
+ * message on the ticket already settled whose turn it is. For the client's message that is any later reply of ours; an
+ * ack of theirs ("Thanks") settles nothing. For our message it is a later client message that needs a reply.
+ */
+async function turnSettledLater(
+  store: CouncilStore,
+  c: StoredConversation,
+  m: PendingMessage,
+  direction: 'incoming' | 'outgoing',
+  team: Set<string>,
+): Promise<boolean> {
+  if (new Date(m.message_timestamp).getTime() >= new Date(c.last_message_at).getTime()) return false
+  const later = (await store.ticketMessagesAfter(m.client_id, c.id, m.message_timestamp)).filter((x) => x.message_id !== m.message_id)
+  if (direction === 'incoming') return later.some((x) => isTeamReply(x, team) && !isAutoTouchText(x.body))
+  return !later.length || later.some((x) => effectiveDirection(x, team) === 'incoming' && !keepsTurnAfter(m.body, x.body))
+}
+
 function touch(
   c: StoredConversation,
   m: PendingMessage,
   direction: 'incoming' | 'outgoing',
   at: string,
   prevTeamBody: string | null,
+  settledLater: boolean,
 ): Update<'conversations'> {
-  const turnKept = keepsTurn(direction, m.body, prevTeamBody)
+  const turnKept = settledLater || keepsTurn(direction, m.body, prevTeamBody)
   // The client writes after our reply (or on a closed ticket): a new wait with its own SLA clock, so an old breach
   // must not carry over. A chase in the same wait keeps it.
   // So does a chase after only a holding reply ("will check").
@@ -409,8 +429,9 @@ async function applyDecision(p: {
   at: string
   /** The team message the client may be answering (teamMessageBefore), for keepsTurn. */
   prevTeamBody: string | null
+  team: Set<string>
 }): Promise<string | null> {
-  const { store, m, client, direction, convs, ra, rb, a, b, final, at, prevTeamBody } = p
+  const { store, m, client, direction, convs, ra, rb, a, b, final, at, prevTeamBody, team } = p
   const src = final.source === 'B' ? b : a
   const verdict = (finalConvId: string | null): Insert<'council_verdicts'> => ({
     message_id: m.message_id,
@@ -459,12 +480,13 @@ async function applyDecision(p: {
 
   await store.insertVerdict(verdict(final.targetConversationId))
   const target = convs.find((c) => c.id === final.targetConversationId)
+  const settledLater = !!target && final.decision !== 'no_action' && (await turnSettledLater(store, target, m, direction, team))
   let conversationId: string | null = null
   switch (final.decision) {
     case 'continue':
       conversationId = target!.id
       await store.updateConversation(conversationId, {
-        ...touch(target!, m, direction, at, prevTeamBody),
+        ...touch(target!, m, direction, at, prevTeamBody, settledLater),
         // A close voter picked by breakTeamReplyTie describes finished work; the ticket stays open, so keep its summary.
         ...(src.summary && src.decision !== 'close' ? { summary: maskTaxIds(maskCredentials(src.summary)) } : {}),
       })
@@ -472,7 +494,7 @@ async function applyDecision(p: {
     case 'close':
       conversationId = target!.id
       await store.updateConversation(conversationId, {
-        ...touch(target!, m, direction, at, prevTeamBody),
+        ...touch(target!, m, direction, at, prevTeamBody, settledLater),
         status: 'closed',
         closed_at: m.message_timestamp,
       })
@@ -480,7 +502,7 @@ async function applyDecision(p: {
     case 'reopen':
       conversationId = target!.id
       await store.updateConversation(conversationId, {
-        ...touch(target!, m, direction, at, prevTeamBody),
+        ...touch(target!, m, direction, at, prevTeamBody, settledLater),
         status: 'open',
         closed_at: null,
         ...(src.summary ? { summary: maskTaxIds(maskCredentials(src.summary)) } : {}),
@@ -519,7 +541,7 @@ export async function finishStoredVerdict(
           : decision === 'reopen'
             ? { status: 'open', closed_at: null }
             : {}
-      await store.updateConversation(convId, { ...touch(c, m, direction, at, null), ...status })
+      await store.updateConversation(convId, { ...touch(c, m, direction, at, null, false), ...status })
     }
   }
   await store.markMessage(m.message_id, convId, at)
