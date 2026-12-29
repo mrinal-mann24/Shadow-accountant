@@ -274,6 +274,50 @@ describe('planTouches: first touch', () => {
   })
 })
 
+describe('planTouches: a file and a question together (Navekadashi, 29 Dec 2026)', () => {
+  // A photo of the GST certificate, then a second later "What is meant by this ...?". The client got "Thank you."
+  it('answers the question, not the file', () => {
+    const r = plan({ messages: [msg('f', 0), msg('q', 1 / 60)], labels: { f: 'data', q: 'question' }, nowMinute: 5.7 })
+    expect(r.planned).toMatchObject([{ kind: 'first', askId: 'f', messageId: 'q', label: 'question', text: FIRST_TOUCH_OFFICE.question }])
+    expect(r.skipped).toContainEqual({ messageId: 'f', reason: 'client also asked something' })
+  })
+
+  it('looks past other files and small talk to find the ask', () => {
+    const r = plan({
+      messages: [msg('f', 0), msg('k', 0.1), msg('f2', 0.2), msg('q', 1)],
+      labels: { f: 'data', k: 'ack', f2: 'data', q: 'query' },
+      nowMinute: 7,
+    })
+    expect(r.planned).toMatchObject([{ messageId: 'q', label: 'query' }])
+  })
+
+  it('waits for the question when it came a few minutes after the file, then sends one reply', () => {
+    const o = { messages: [msg('f', 0), msg('q', 4)], labels: { f: 'data', q: 'question' } as Record<string, TouchLabel> }
+    expect(plan({ ...o, nowMinute: 6 }).planned).toEqual([])
+    expect(plan({ ...o, nowMinute: 9 }).planned).toMatchObject([{ messageId: 'q', text: FIRST_TOUCH_OFFICE.question }])
+  })
+
+  it('holds the "Thank you" while a later message could not be labelled', () => {
+    const r = plan({ messages: [msg('f', 0), msg('u', 1)], labels: { f: 'data' }, nowMinute: 7 })
+    expect(r.planned).toEqual([])
+    expect(r.skipped).toContainEqual({ messageId: 'f', reason: 'later message unlabelled' })
+  })
+
+  it('holds the "Thank you" when a message just before the file could not be labelled, not for an old one', () => {
+    const near = plan({ messages: [msg('u', 0), msg('f', 1)], labels: { f: 'data' }, nowMinute: 7 })
+    expect(near.planned).toEqual([])
+    expect(near.skipped).toContainEqual({ messageId: 'f', reason: 'earlier message unlabelled' })
+    // Labels are not stored, so an old "ok" is unlabelled again: it must not block the file.
+    const old = plan({ messages: [msg('u', 0), msg('f', 30)], labels: { f: 'data' }, nowMinute: 36 })
+    expect(old.planned).toMatchObject([{ messageId: 'f' }])
+  })
+
+  it('still thanks for files on their own, or with only an ok after them', () => {
+    const r = plan({ messages: [msg('f', 0), msg('f2', 0.1), msg('k', 1)], labels: { f: 'data', f2: 'data', k: 'ack' }, nowMinute: 6 })
+    expect(r.planned).toMatchObject([{ messageId: 'f', text: FIRST_TOUCH_OFFICE.data }])
+  })
+})
+
 describe('planTouches: holding reply', () => {
   it('plans one holding reply when the client adds a question after a sent first touch', () => {
     const ledger = ledgerWith('a', { messageId: 'a', at: iso(OFFICE_BASE, 5) })
@@ -285,7 +329,33 @@ describe('planTouches: holding reply', () => {
     })
     expect(r.planned).toHaveLength(1)
     expect(r.planned[0]).toMatchObject({ kind: 'holding', askId: 'a', messageId: 'b', label: 'question' })
-    expect(HOLDING_OFFICE).toContain(r.planned[0].text)
+    // 25 Dec 2026, Ayurpet: "the invoices you have right or do they also need to be updated on drive?" got "Noted."
+    expect(r.planned[0].text).toBe(FIRST_TOUCH_OFFICE.question)
+  })
+
+  it('says "Noted" only for documents; an ask at night gets the after-hours text', () => {
+    const held = (label: TouchLabel, base = OFFICE_BASE) =>
+      plan({
+        messages: [msg('a', 0, 'client', base), msg('b', 8, 'client', base)],
+        labels: { a: 'query', b: label },
+        nowMinute: 13,
+        ledger: ledgerWith('a', { messageId: 'a', at: iso(base, 5) }),
+        base,
+      }).planned[0]?.text
+    expect(HOLDING_OFFICE).toContain(held('data'))
+    expect(held('query')).toBe(FIRST_TOUCH_OFFICE.query)
+    expect(held('compliance')).toBe(FIRST_TOUCH_OFFICE.compliance)
+    expect(held('question', NIGHT_BASE)).toBe(FIRST_TOUCH_AFTER_HOURS)
+  })
+
+  it('answers the question, not the file sent just before it, after a first touch too', () => {
+    const r = plan({
+      messages: [msg('a', 0), msg('f', 8), msg('q', 9)],
+      labels: { a: 'query', f: 'data', q: 'question' },
+      nowMinute: 14,
+      ledger: ledgerWith('a', { messageId: 'a', at: iso(OFFICE_BASE, 5) }),
+    })
+    expect(r.planned).toMatchObject([{ kind: 'holding', messageId: 'q', text: FIRST_TOUCH_OFFICE.question }])
   })
 
   it('also works after a shadow first touch, and uses the after-hours holding texts at night', () => {

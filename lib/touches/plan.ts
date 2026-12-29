@@ -2,6 +2,8 @@
 // Pure and client-safe: no I/O, no clock (now is passed in). Spec: specs/touches-v1.md.
 import { isShortTouchText, normaliseTouchText, touchText } from './templates'
 import {
+  ASK_LABELS,
+  LABEL_WINDOW_MS,
   MAX_AGE_MS,
   QUALIFYING_LABELS,
   TEAM_ACTIVE_MS,
@@ -126,6 +128,11 @@ export function entryForOpenAsk(i: Omit<PlanInput, 'labels' | 'enabledAt'>, ask:
 /**
  * Scans candidate client messages in order for the first qualifying one and checks its timing. Unlabelled and
  * non-qualifying messages are recorded as skipped and the scan goes on. Returns the touch to plan, if any.
+ *
+ * A file gives way to an ask sent after it (29 Dec 2026, Navekadashi: a photo and, a second later, a question about it
+ * got "Thank you."): the scan goes on to the ask, which must have waited WAIT_MS itself. If a later message, or one
+ * at most LABEL_WINDOW_MS before the file, has no label, it may be an ask, so nothing is sent for the file this run.
+ * Older ones do not count: labels are not stored, so every old message is unlabelled again.
  */
 function pickTarget(
   kind: TouchKind,
@@ -138,7 +145,8 @@ function pickTarget(
   // Times of human team messages: a first touch is never sent for a client message that came soon after one.
   const teamTimes =
     kind === 'first' ? i.messages.filter((m) => m.from === 'team').map((m) => time(m.at)).filter((t) => !Number.isNaN(t)) : []
-  for (const m of candidates) {
+  let lastUnlabelledAt = -Infinity
+  for (const [index, m] of candidates.entries()) {
     const at0 = time(m.at)
     if (teamTimes.some((t) => t <= at0 && at0 - t <= TEAM_ACTIVE_MS)) {
       skipped.push({ messageId: m.id, reason: 'team active' })
@@ -147,11 +155,27 @@ function pickTarget(
     const label = i.labels.get(m.id)
     if (!label) {
       skipped.push({ messageId: m.id, reason: 'unlabelled' })
+      if (!Number.isNaN(at0)) lastUnlabelledAt = at0
       continue
     }
     if (!isQualifying(label)) {
       skipped.push({ messageId: m.id, reason: 'not a qualifying type' })
       continue
+    }
+    if (label === 'data') {
+      const later = candidates.slice(index + 1).map((c) => i.labels.get(c.id))
+      if (later.some((l) => l && ASK_LABELS.includes(l))) {
+        skipped.push({ messageId: m.id, reason: 'client also asked something' })
+        continue
+      }
+      if (later.some((l) => !l)) {
+        skipped.push({ messageId: m.id, reason: 'later message unlabelled' })
+        return null
+      }
+      if (at0 - lastUnlabelledAt <= LABEL_WINDOW_MS) {
+        skipped.push({ messageId: m.id, reason: 'earlier message unlabelled' })
+        return null
+      }
     }
     const at = time(m.at)
     if (Number.isNaN(at)) {

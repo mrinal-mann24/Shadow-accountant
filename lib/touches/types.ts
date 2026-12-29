@@ -5,6 +5,8 @@
 export type TouchLabel = 'query' | 'question' | 'compliance' | 'data' | 'otp' | 'ack' | 'other'
 export const TOUCH_LABELS: readonly TouchLabel[] = ['query', 'question', 'compliance', 'data', 'otp', 'ack', 'other']
 export const QUALIFYING_LABELS: readonly TouchLabel[] = ['query', 'question', 'compliance', 'data']
+/** The client wants something from us. These win over 'data': "Thank you" must never be the reply to a question. */
+export const ASK_LABELS: readonly TouchLabel[] = ['query', 'question', 'compliance']
 
 /** first: the acknowledgement. holding: one human-sounding reply when the client adds more before our team replies. */
 export type TouchKind = 'first' | 'holding'
@@ -73,6 +75,11 @@ export const WAIT_MS = 5 * 60_000
  * add me", 17 minutes after our team shared a call link, while the team was running that call.
  */
 export const TEAM_ACTIVE_MS = 30 * 60_000
+/**
+ * A client message is labelled only during this window after the WAIT_MS wait (about 10 runs). Labelling once,
+ * early, keeps model calls down and stops a late different label from sending a touch long after the message.
+ */
+export const LABEL_WINDOW_MS = 10 * 60_000
 /** A client message older than this never gets an automatic reply (missed runs, history). */
 export const MAX_AGE_MS = 2 * 60 * 60_000
 /** Ledger entries are kept this long. */

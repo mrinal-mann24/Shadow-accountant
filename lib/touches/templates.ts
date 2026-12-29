@@ -23,7 +23,11 @@ export const FIRST_TOUCH_AFTER_HOURS = 'Will revert back on the next working day
  */
 export const FIRST_TOUCH_BEFORE_OFFICE = 'Will check and revert back once we are in office.'
 
-/** Holding reply: sent once per ask when the client adds more after the first touch and before our team replies. */
+/**
+ * Holding reply for documents: sent once per ask when the client adds more after the first touch and before our team
+ * replies. A query, question or compliance item gets the first-touch text instead (29 Dec 2026: "Noted." is no answer
+ * to a question).
+ */
 export const HOLDING_OFFICE: readonly string[] = ['Noted.']
 export const HOLDING_AFTER_HOURS: readonly string[] = ['Noted.']
 
@@ -85,13 +89,13 @@ function pick<T>(list: readonly T[], key: string): T {
   return list[h % list.length]
 }
 
-/** The text to send. `label` must be a qualifying label for a first touch. `now` decides office hours. */
+/** The text to send. `label` must be a qualifying label. `now` decides office hours. */
 export function touchText(kind: TouchKind, label: TouchLabel, now: Date, askId: string): string {
   const office = isOfficeHours(now)
-  if (kind === 'holding') return pick(office ? HOLDING_OFFICE : HOLDING_AFTER_HOURS, askId)
+  if (kind === 'holding' && label === 'data') return pick(office ? HOLDING_OFFICE : HOLDING_AFTER_HOURS, askId)
   if (!office) return isBeforeOfficeOnWorkday(now) ? FIRST_TOUCH_BEFORE_OFFICE : FIRST_TOUCH_AFTER_HOURS
   if (label === 'query' || label === 'question' || label === 'compliance' || label === 'data') return FIRST_TOUCH_OFFICE[label]
-  throw new Error(`touchText: no first touch for label ${label}`)
+  throw new Error(`touchText: no ${kind} touch for label ${label}`)
 }
 
 /** Compare form of a touch text: case, spacing and a trailing full stop ignored. */

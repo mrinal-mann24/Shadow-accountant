@@ -14,7 +14,7 @@ import {
   type TouchClient,
   type TouchesStore,
 } from './store'
-import { FIRST_TOUCH_OFFICE, HOLDING_OFFICE } from './templates'
+import { FIRST_TOUCH_OFFICE } from './templates'
 import { MAX_SENDS_PER_RUN, type Ledger, type TouchLabel, type TouchMessage } from './types'
 
 // Thursday 3 Dec 2026, 11:30 IST: office hours.
@@ -325,11 +325,41 @@ describe('runTouchesJob: sending', () => {
     expect(live.calls).toHaveLength(1) // still waiting 5 minutes
     await runTouchesJob({ write: true, now: later(7), mode: 'live' }, deps)
     expect(live.calls).toHaveLength(2)
-    expect(HOLDING_OFFICE).toContain(live.calls[1].text)
+    expect(live.calls[1].text).toBe(FIRST_TOUCH_OFFICE.query)
     state.messages.push(msg('m3', 'c1', later(8).toISOString(), 'And the GST summary'))
     await runTouchesJob({ write: true, now: later(15), mode: 'live' }, deps)
     expect(live.calls).toHaveLength(2)
     expect(state.current().asks.m1.holding).toMatchObject({ status: 'sent', messageId: 'm2' })
+  })
+
+  it('a photo and then a question: one reply, to the question, once it has waited (Navekadashi, 29 Dec)', async () => {
+    const photo = '[File shared: certificate.jpg]'
+    const { store } = fakeStore({
+      messages: [msg('m1', 'c1', ago(6), photo), msg('m2', 'c1', ago(3), 'What is meant by this in the GST certificate?')],
+      office: { va1: '919876543210' },
+    })
+    const live = fakeSender()
+    const classify = async (items: { id: string }[]) =>
+      new Map(items.map((it) => [it.id, it.id === 'm1' ? ('data' as const) : ('question' as const)]))
+    const deps = { store, classify, senders: { live: live.sender } }
+    await runTouchesJob({ write: true, now: NOW, mode: 'live' }, deps)
+    expect(live.calls).toEqual([])
+    await runTouchesJob({ write: true, now: later(2.5), mode: 'live' }, deps)
+    expect(live.calls.map((c) => c.text)).toEqual([FIRST_TOUCH_OFFICE.question])
+    await runTouchesJob({ write: true, now: later(4), mode: 'live' }, deps)
+    expect(live.calls).toHaveLength(1)
+  })
+
+  it('a question that arrives while the run is labelling stops the "Thank you"', async () => {
+    const { store, state } = fakeStore({ messages: [msg('m1', 'c1', ago(6), '[File shared: certificate.jpg]')], office: { va1: '919876543210' } })
+    const live = fakeSender()
+    const classify = async () => {
+      state.messages.push(msg('m2', 'c1', later(0.1).toISOString(), 'What is meant by this?'))
+      return new Map([['m1', 'data' as const]])
+    }
+    const r = await runTouchesJob({ write: true, now: NOW, mode: 'live' }, { store, classify, senders: { live: live.sender } })
+    expect(live.calls).toEqual([])
+    expect(details(r).clients[0].skipped).toContainEqual({ messageId: 'm1', reason: 'client wrote more just now' })
   })
 
   it('a human team reply ends the ask: no touch', async () => {
@@ -427,7 +457,9 @@ describe('messagesToLabel and classifyItems', () => {
       msg('ok', 'c1', ago(12), 'in the window'),
       msg('young', 'c1', ago(2), 'still waiting'),
     ]
-    expect(messagesToLabel(messages, emptyLedger(), NOW, ENABLED_AT).map((m) => m.id)).toEqual(['ok'])
+    // 'young' is labelled too, because a file in 'ok' must not be thanked while a question waits behind it.
+    expect(messagesToLabel(messages, emptyLedger(), NOW, ENABLED_AT).map((m) => m.id)).toEqual(['ok', 'young'])
+    // Nothing has waited 5 minutes yet: no model call.
     expect(messagesToLabel(messages, emptyLedger(), NOW, ago(10))).toEqual([])
     expect(messagesToLabel([...messages, msg('r2', 'c1', ago(1), 'done', 'team')], emptyLedger(), NOW, ENABLED_AT)).toEqual([])
   })

@@ -7,6 +7,7 @@ import { buildAsks, confirmTouches, entryForOpenAsk, planTouches, type TouchSkip
 import { periskopeSender, sendPhoneFromEnv, teamsShadowSender, type TouchSender } from './sender'
 import { supabaseTouchesStore, type StoredLedger, type TouchClient, type TouchesStore } from './store'
 import {
+  LABEL_WINDOW_MS,
   MAX_AGE_MS,
   MAX_SENDS_PER_RUN,
   WAIT_MS,
@@ -29,11 +30,6 @@ export const JOB = 'touches'
  * ask that began hours ago keeps its ledger entry (plan.ts entryForOpenAsk) and never gets a second first touch.
  */
 export const READ_WINDOW_MS = 24 * 60 * 60_000
-/**
- * A client message is labelled only during this window after the WAIT_MS wait (about 10 runs). Labelling once,
- * early, keeps model calls down and stops a late different label from sending a touch long after the message.
- */
-export const LABEL_WINDOW_MS = 10 * 60_000
 /** Tries to record a send result when another run wrote the ledger in between. */
 const RECORD_ATTEMPTS = 3
 /**
@@ -90,6 +86,7 @@ function sortByTime(messages: TouchMessage[]): TouchMessage[] {
  * again, so labelling less keeps model calls down): the latest ask while it is open, only the part a touch may still
  * answer (all of it before a first touch; after a sent first touch, what came after it), and only messages that have
  * waited WAIT_MS, are at most MAX_AGE_MS old and not before enabledAt. Older ones stay unlabelled and get no touch.
+ * Once one message is due, the ones still waiting are labelled too, so the planner sees a question sent after a file.
  */
 export function messagesToLabel(
   messages: TouchMessage[],
@@ -112,10 +109,11 @@ export function messagesToLabel(
   const enabledAtMs = Date.parse(enabledAt)
   if (Number.isNaN(enabledAtMs)) return []
   const nowMs = now.getTime()
-  return pool.filter((m) => {
+  const inWindow = pool.filter((m) => {
     const at = Date.parse(m.at)
-    return !Number.isNaN(at) && at >= enabledAtMs && nowMs - at >= WAIT_MS && nowMs - at <= Math.min(MAX_AGE_MS, WAIT_MS + LABEL_WINDOW_MS)
+    return !Number.isNaN(at) && at >= enabledAtMs && nowMs - at <= Math.min(MAX_AGE_MS, WAIT_MS + LABEL_WINDOW_MS)
   })
+  return inWindow.some((m) => nowMs - Date.parse(m.at) >= WAIT_MS) ? inWindow : []
 }
 
 /**
@@ -270,6 +268,7 @@ export async function runTouchesJob(
   }
   planned.sort((a, b) => a.at - b.at)
 
+  const readIds = new Set(messages.map((m) => m.id))
   let state = stored
   let attempts = 0
   let lostRace = false
@@ -307,6 +306,11 @@ export async function runTouchesJob(
         const fresh = confirmTouches(await store.messages([client.clientId], new Date(at).toISOString()), state.ledger)
         if (fresh.some((m) => m.from === 'team' && Date.parse(m.at) >= at)) {
           detail.skipped.push({ messageId: p.messageId, reason: 'team replied just now' })
+          continue
+        }
+        // Anything new from the client may be a question about the file: the next run labels it and decides.
+        if (p.label === 'data' && fresh.some((m) => m.from === 'client' && !readIds.has(m.id))) {
+          detail.skipped.push({ messageId: p.messageId, reason: 'client wrote more just now' })
           continue
         }
       } catch (e) {

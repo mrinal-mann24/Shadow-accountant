@@ -16,12 +16,17 @@ Contracts: `lib/touches/types.ts`, `lib/touches/templates.ts` (exact approved te
    "Please add me" 17 minutes after our team shared a call link).
 2. **Holding reply.** After a first touch, if the client adds another query, question, compliance item or document and
    no human team reply comes within 5 minutes of it, Shadow sends one short human-sounding holding reply. Once per ask.
+   "Noted." is only for documents; a query, question or compliance item gets the first-touch text (29 Dec 2026:
+   Ayurpet asked a question on 25 Dec and got "Noted.").
 3. **Team reply stops the bot.** Any human team message in the group ends the ask: no more automatic messages for it.
    Closing the ticket stays with the ticket council (it closes when the team's reply answers the ask). No change there.
 
 An **ask** is the run of client messages since the last human team message in that group; its id is the id of its
 first client message. At most one first touch and one holding reply per ask. A first touch goes to the first
-qualifying message of the ask. Nothing is sent for a client message older than 2 hours (`MAX_AGE_MS`) or older than
+qualifying message of the ask, but a document gives way to a query, question or compliance item sent after it: the
+reply is then for the ask, once that has waited 5 minutes (29 Dec 2026: Navekadashi sent a photo and a question about
+it one second later, and got "Thank you."). While a later message, or one up
+to 10 minutes before the document, has no label, or the client writes again just before sending, no "Thank you" is sent. Nothing is sent for a client message older than 2 hours (`MAX_AGE_MS`) or older than
 `touches_enabled.enabledAt`.
 
 ## Our own messages coming back
