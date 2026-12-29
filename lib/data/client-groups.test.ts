@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   cleanGroupName,
+  dealRequiredFor,
   displayNameOf,
   groupClients,
   hasHubspotDeal,
@@ -60,6 +61,31 @@ describe('cleanGroupName', () => {
     expect(cleanGroupName('Max VA')).toBe('Max VA')
     expect(cleanGroupName('Box AIA')).toBe('Box AIA')
     expect(cleanGroupName(null)).toBe('')
+  })
+})
+
+describe('interns: a deal is not required', () => {
+  const mine = [
+    client({ id: 'deal', hubspotDealId: 'd1' }),
+    client({ id: 'pilot', dealStage: 'Pilot' }),
+    client({ id: 'sub', parentClientId: 'pilot' }),
+    client({ id: 'gone', status: 'Inactive' }),
+  ]
+  it('counts every active client, keeps subgroups nested and past clients apart', () => {
+    const g = groupClients(mine, { dealRequired: false })
+    expect(ids(g.clients)).toEqual(['deal', 'pilot'])
+    expect(subgroupCount(g.clients)).toBe(1)
+    expect(g.other).toEqual([])
+    expect(ids(g.past)).toEqual(['gone'])
+  })
+  it('still needs a deal by default', () => {
+    const g = groupClients(mine)
+    expect(ids(g.clients)).toEqual(['deal'])
+    expect(ids(g.other)).toEqual(['pilot'])
+  })
+  it('applies to interns only', () => {
+    expect(dealRequiredFor({ role: 'intern' })).toBe(false)
+    for (const role of ['senior_accountant', 'admin', 'engineer'] as const) expect(dealRequiredFor({ role })).toBe(true)
   })
 })
 

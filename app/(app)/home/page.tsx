@@ -27,7 +27,7 @@ import { requireUser } from '@/lib/auth/session'
 import type { AppUser } from '@/lib/auth/types'
 import { getClientBucket } from '@/lib/buckets'
 import { listClients, listConversations, listDueFollowUps, listRecentActivity } from '@/lib/data'
-import { groupClients, subgroupCount } from '@/lib/data/client-groups'
+import { dealRequiredFor, groupClients, subgroupCount } from '@/lib/data/client-groups'
 import { isWaitingOnUs } from '@/lib/data/waiting-side'
 import type { FollowUpView } from '@/lib/followups/types'
 import { withoutTestClients } from '@/lib/test-clients'
@@ -87,8 +87,9 @@ export default async function HomePage() {
   const ourTickets = needsYouNow(openTickets, now)
   const olderWaiting = openTickets.filter(isWaitingOnUs).length - ourTickets.length
   const kpis = computeHomeKpis(clients, ourTickets)
-  // Same rule as the Clients page: active HubSpot deals, subgroups counted inside their main group.
-  const myClientGroups = groupClients(allClients).clients
+  // Same rule as the Clients page: active HubSpot deals (interns: every active client assigned to them), subgroups
+  // counted inside their main group.
+  const myClientGroups = groupClients(allClients, { dealRequired: dealRequiredFor(user) }).clients
   const groups = groupClientsByBucket(clients, buckets)
   const tickets = sortTicketsBySlaLag(ourTickets, now)
   const firstName = user.name.split(' ')[0] || user.name
