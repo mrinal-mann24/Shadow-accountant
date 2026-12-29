@@ -3,6 +3,8 @@
 // Rule (business owner, 26 Nov 2026):
 // - A client is a top-level row (no parent) with a HubSpot deal and status Active: tab "clients".
 // - Top-level Active rows with no HubSpot deal: tab "other" (usually a new client whose deal is not linked yet).
+// - Interns (29 Dec 2026): every Active client assigned to them is a client, deal or not, so their "other" tab is
+//   empty (`dealRequired: false`, see dealRequiredFor).
 // - Top-level Inactive rows: tab "past".
 // - WhatsApp subgroups (parent_client_id set) are nested inside their parent, whatever their own status.
 // - A subgroup whose parent is not in the list (out of the user's scope, or missing) becomes its own top-level row,
@@ -10,6 +12,7 @@
 
 import { isActiveClient } from './client-status'
 import type { ClientListItem } from './types'
+import type { Role } from '@/lib/auth/types'
 
 export const CLIENT_TABS = ['clients', 'other', 'past'] as const
 export type ClientTab = (typeof CLIENT_TABS)[number]
@@ -71,9 +74,14 @@ export function displayNameOf(c: Pick<ClientListItem, 'name' | 'whatsappGroupNam
   return cleanGroupName(c.whatsappGroupName) || c.name
 }
 
-function tabOf(c: ClientListItem): ClientTab {
+/** Interns work the clients assigned to them, whether or not the deal is linked yet. Everyone else counts deals. */
+export function dealRequiredFor(user: { role: Role }): boolean {
+  return user.role !== 'intern'
+}
+
+function tabOf(c: ClientListItem, dealRequired: boolean): ClientTab {
   if (!isActiveClient(c.status)) return 'past'
-  return hasHubspotDeal(c) ? 'clients' : 'other'
+  return !dealRequired || hasHubspotDeal(c) ? 'clients' : 'other'
 }
 
 function matchesQuery(c: ClientListItem, displayName: string, q: string): boolean {
@@ -92,9 +100,14 @@ const byName = (a: { displayName: string }, b: { displayName: string }) =>
 /**
  * Splits the user's clients (already scoped by lib/data listClients) into the three tabs, with subgroups nested.
  * `search` keeps a row when the parent or any of its subgroups matches name, legal name or group name.
+ * `dealRequired: false` puts Active rows without a HubSpot deal in "clients" too (default true).
  * Rows are sorted by open tickets (most first), then name; subgroups by name.
  */
-export function groupClients(items: ClientListItem[], opts: { search?: string } = {}): GroupedClients {
+export function groupClients(
+  items: ClientListItem[],
+  opts: { search?: string; dealRequired?: boolean } = {},
+): GroupedClients {
+  const dealRequired = opts.dealRequired ?? true
   const byId = new Map(items.map((c) => [c.id, c]))
   const isTop = (c: ClientListItem) => !c.parentClientId || !byId.has(c.parentClientId)
 
@@ -135,7 +148,7 @@ export function groupClients(items: ClientListItem[], opts: { search?: string } 
     if (!parentMatched && !anySubMatched) continue
 
     const all = [root, ...subgroups.map((s) => s.client)]
-    const tab = tabOf(root)
+    const tab = tabOf(root, dealRequired)
     out[tab].push({
       client: root,
       displayName,

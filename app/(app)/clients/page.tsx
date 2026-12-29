@@ -8,7 +8,7 @@ import { toRowView } from '@/components/clients/view'
 import { requireUser } from '@/lib/auth/session'
 import { canSeeAllClients } from '@/lib/auth/roles'
 import { getPaymentDue, listClients, listVas } from '@/lib/data'
-import { groupClients, parseClientTab, subgroupCount, type ClientTab } from '@/lib/data/client-groups'
+import { CLIENT_TABS, dealRequiredFor, groupClients, parseClientTab, subgroupCount, type ClientTab } from '@/lib/data/client-groups'
 import { cn } from '@/lib/utils'
 
 export const metadata: Metadata = { title: 'Clients' }
@@ -26,7 +26,11 @@ export default async function ClientsPage({
   const first = (v: string | string[] | undefined) => (Array.isArray(v) ? v[0] : v)
   const q = first(params.q)?.trim().slice(0, 100) ?? ''
   // Older links used ?status=inactive for the past list.
-  const tab = first(params.tab) ? parseClientTab(first(params.tab)) : first(params.status) === 'inactive' ? 'past' : 'clients'
+  const askedTab = first(params.tab) ? parseClientTab(first(params.tab)) : first(params.status) === 'inactive' ? 'past' : 'clients'
+  // Interns: every active client assigned to them is under Clients, so there is no "Other groups" tab.
+  const dealRequired = dealRequiredFor(user)
+  const tabs = CLIENT_TABS.filter((t) => dealRequired || t !== 'other')
+  const tab = tabs.includes(askedTab) ? askedTab : 'clients'
   const showSenior = canSeeAllClients(user)
   const va = showSenior ? (first(params.va)?.trim().slice(0, 64) ?? '') : ''
 
@@ -34,7 +38,7 @@ export default async function ClientsPage({
     listClients(user, { status: 'all', ...(va ? { vaId: va } : {}) }),
     showSenior ? listVas(user) : Promise.resolve([]),
   ])
-  const grouped = groupClients(clients, { search: q })
+  const grouped = groupClients(clients, { search: q, dealRequired })
   const now = new Date()
   const payments = await getPaymentDue(user, grouped[tab].map((g) => g.client), now)
   const rows = grouped[tab].map((g) => toRowView(g, now, payments.get(g.client.id) ?? null))
@@ -66,7 +70,11 @@ export default async function ClientsPage({
     <div className="mx-auto flex max-w-6xl flex-col gap-5">
       <PageHeader
         title="Clients"
-        description="A client is a paid VA deal in HubSpot. Its WhatsApp subgroups live inside it."
+        description={
+          dealRequired
+            ? 'A client is a paid VA deal in HubSpot. Its WhatsApp subgroups live inside it.'
+            : 'The clients assigned to you. Their WhatsApp subgroups live inside them.'
+        }
         action={
           <form role="search" action="/clients" className="flex flex-wrap items-center gap-2.5">
             {tab !== 'clients' && <input type="hidden" name="tab" value={tab} />}
@@ -98,7 +106,7 @@ export default async function ClientsPage({
         aria-label="Client lists"
         className="anim-rise anim-d1 inline-flex flex-wrap gap-1 self-start rounded-[14px] bg-[#ECEEF2] p-1"
       >
-        {(Object.keys(TAB_LABELS) as ClientTab[]).map((t) => {
+        {tabs.map((t) => {
           const current = t === tab
           return (
             <Link
