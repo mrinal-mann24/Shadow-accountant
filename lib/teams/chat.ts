@@ -26,7 +26,20 @@ export const NEW_CHAT = /^(new chat|reset|start over|forget)$/i
 
 export type ChatRow = { kind: 'user' | 'assistant'; content: string; created_at: string }
 
-/** What the model asked to save (lib/agent/ask.ts proposeSave). */
+/**
+ * A WhatsApp message to a client the AI prepared in the Teams chat (tool proposeClientMessage in lib/agent/ask.ts).
+ * Nothing is sent until the user presses Approve on the card (specs/client-messages.md).
+ */
+export type ClientMessageProposal = {
+  clientId: string
+  text: string
+  /** The user's own words. False: Shadow worded it, and the card says so. */
+  ownWords: boolean
+  /** YYYY-MM-DD and HH:mm, IST. Both null: now. */
+  date: string | null
+  time: string | null
+}
+
 /**
  * A client reminder the AI proposed in the Teams chat (tool proposeReminder in lib/agent/ask.ts): one open document
  * request, and the IST date and time to remind the client. Nothing is set until the user presses Set reminder.
@@ -42,6 +55,7 @@ export type ReminderProposal = {
   time: string
 }
 
+/** What the model asked to save (lib/agent/ask.ts proposeSave). */
 export type SaveProposal = {
   clientId: string
   clientName: string
@@ -97,12 +111,15 @@ export function cleanLongText(text: string | undefined): string {
     .slice(0, MAX_MESSAGE_CHARS)
 }
 
+/** Ends a turn that was cut, so its text is not whole. */
+export const CUT_MARK = '... (cut)'
+
 /** Earlier turns for the model: cut, and old citation markers [n] removed (they belong to earlier answers). */
 export function historyTurns(rows: ChatRow[]): ChatTurn[] {
   return rows
     .map((r): ChatTurn => {
       const text = r.kind === 'assistant' ? r.content.replace(/\[\d+\]/g, '') : r.content
-      const cut = text.length > HISTORY_TURN_CHARS ? `${text.slice(0, HISTORY_TURN_CHARS)}... (cut)` : text
+      const cut = text.length > HISTORY_TURN_CHARS ? `${text.slice(0, HISTORY_TURN_CHARS)}${CUT_MARK}` : text
       return { role: r.kind, text: cut.trim() }
     })
     .filter((t) => t.text.length > 0)

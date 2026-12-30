@@ -38,6 +38,18 @@ describe('buildSystemPrompt', () => {
     expect(p).toContain('c2: Ayurpet (accountant: not assigned, open tickets: 0)')
     expect(p).toContain('listTicketsAcross')
   })
+  it('lists the company and group names people use, only when they add something', () => {
+    const c = toScopedClient({
+      id: 'c1', name: 'Nalin', vaName: 'Deeksha', openTickets: 0,
+      legalName: 'Ragnayor Foods Private Limited', whatsappGroupName: 'Ragnayor Foods Private Limited <> Virtual Accounting',
+    })
+    expect(c.aka).toEqual(['Ragnayor Foods Private Limited'])
+    const p = buildSystemPrompt({ userName: 'Smriti', today: '30 Dec 2026', clients: [c], fixedClient: null })
+    expect(p).toContain('c1: Nalin (also known as: Ragnayor Foods Private Limited, accountant: Deeksha, open tickets: 0)')
+    expect(p).toContain('ask which one')
+    const same = toScopedClient({ id: 'c2', name: 'KRRD', vaName: null, openTickets: 0, legalName: null, whatsappGroupName: 'KRRD<>Virtual Accounting' })
+    expect(same).not.toHaveProperty('aka')
+  })
   it('tells the model who the user is, their role and access, the time, and how Shadow works', () => {
     const base = { today: '19 Nov 2026', time: '11:34 am', clients, fixedClient: null }
     const eng = buildSystemPrompt({ ...base, userName: 'Mrinal', user: { name: 'Mrinal', email: 'mrinal@x.in', role: 'engineer' } })

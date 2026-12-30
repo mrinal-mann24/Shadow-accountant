@@ -1,13 +1,40 @@
 // Chat scope and request parsing. Pure (no server-only imports), so it is unit tested.
 import { z } from 'zod'
 
-/** A client the user may ask about. accountant and openTickets help the model answer "Puneeth's clients" questions. */
-export type ScopedClient = { id: string; name: string; accountant?: string | null; openTickets?: number; inactive?: boolean }
+/**
+ * A client the user may ask about. accountant and openTickets help the model answer "Puneeth's clients" questions; aka
+ * holds the company and WhatsApp group names that differ from the saved name (the team calls Nalin "Ragnayor").
+ */
+export type ScopedClient = { id: string; name: string; accountant?: string | null; openTickets?: number; inactive?: boolean; aka?: string[] }
+
+const bare = (name: string) => name.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '')
+
+/** Names that say something the saved name does not: "KRRD <> Virtual Accounting" adds nothing to "KRRD". */
+export function otherNames(name: string, names: (string | null | undefined)[]): string[] {
+  const known = [bare(name)]
+  const out: string[] = []
+  for (const n of names) {
+    const b = bare(n ?? '')
+    if (!n || !b || known.some((k) => k && (b.includes(k) || k.includes(b)))) continue
+    known.push(b)
+    out.push(n.trim())
+  }
+  return out
+}
 
 /** ScopedClient from a lib/data client list item (status "Inactive" = churned or parked). */
-export function toScopedClient(c: { id: string; name: string; vaName: string | null; openTickets: number; status?: string | null }): ScopedClient {
+export function toScopedClient(c: {
+  id: string
+  name: string
+  vaName: string | null
+  openTickets: number
+  status?: string | null
+  legalName?: string | null
+  whatsappGroupName?: string | null
+}): ScopedClient {
   const inactive = (c.status ?? '').trim().toLowerCase() === 'inactive'
-  return { id: c.id, name: c.name, accountant: c.vaName, openTickets: c.openTickets, ...(inactive ? { inactive } : {}) }
+  const aka = otherNames(c.name, [c.legalName, c.whatsappGroupName])
+  return { id: c.id, name: c.name, accountant: c.vaName, openTickets: c.openTickets, ...(inactive ? { inactive } : {}), ...(aka.length ? { aka } : {}) }
 }
 
 /** Clients whose accountant name contains every word of `accountant` (case-insensitive). Blank: all clients. */

@@ -356,6 +356,7 @@ function botDeps(w: ReturnType<typeof world>): { deps: BotDeps; runDeferred: () 
       },
     },
     followUps: { action: followUpAction, remind: setFollowUpReminder },
+    clientMessages: { draft: vi.fn(), attach: vi.fn(), approve: vi.fn(), cancel: vi.fn() },
     approvals: { approve: async () => { throw new Error('unused') }, received: async () => { throw new Error('unused') } }, // the real lib/data functions over the fake database
     siteUrl: SITE,
     tenantId: TENANT,

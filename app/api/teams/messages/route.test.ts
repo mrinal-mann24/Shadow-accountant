@@ -18,6 +18,7 @@ const followUpAction = vi.fn()
 const setFollowUpReminder = vi.fn()
 const approveReminder = vi.fn()
 const markReminderReceived = vi.fn()
+const clientMessages = { draft: vi.fn(), attach: vi.fn(), approve: vi.fn(), cancel: vi.fn() }
 const createIssue = vi.fn()
 const listIssues = vi.fn()
 const notifyIssue = vi.fn()
@@ -33,6 +34,10 @@ vi.mock('@/lib/data', () => ({
   setFollowUpReminder: (...a: unknown[]) => setFollowUpReminder(...a),
   approveReminder: (...a: unknown[]) => approveReminder(...a),
   markReminderReceived: (...a: unknown[]) => markReminderReceived(...a),
+  draftClientMessage: (...a: unknown[]) => clientMessages.draft(...a),
+  attachClientMessageCard: (...a: unknown[]) => clientMessages.attach(...a),
+  approveClientMessage: (...a: unknown[]) => clientMessages.approve(...a),
+  cancelClientMessage: (...a: unknown[]) => clientMessages.cancel(...a),
   saveClientTranscript: vi.fn(),
   createIssue: (...a: unknown[]) => createIssue(...a),
   listIssues: (...a: unknown[]) => listIssues(...a),
@@ -136,6 +141,18 @@ describe('POST /api/teams/messages', () => {
     expect((await POST(req(JSON.stringify(activity)))).status).toBe(200)
     expect(approveReminder.mock.calls).toEqual([[{ id: 'u1' }, 'ap1', 2]])
     expect(markReminderReceived.mock.calls).toEqual([[{ id: 'u1' }, 'ap1', 'f1']])
+  })
+
+  it('wires each client message step to its own lib/data function', async () => {
+    env.mockReturnValue({ appId: 'app', password: 'p', tenantId: 't' })
+    verify.mockResolvedValue(undefined)
+    const steps = ['draft', 'attach', 'approve', 'cancel'] as const
+    handle.mockImplementation(async (_a: unknown, deps: { clientMessages: Record<string, (...a: unknown[]) => Promise<unknown>> }) => {
+      for (const s of steps) await deps.clientMessages[s]({ id: 'u1' }, s)
+      return { status: 200 }
+    })
+    expect((await POST(req(JSON.stringify(activity)))).status).toBe(200)
+    for (const s of steps) expect(clientMessages[s].mock.calls).toEqual([[{ id: 'u1' }, s]])
   })
 
   it('wires follow-up card clicks to lib/data followUpAction', async () => {

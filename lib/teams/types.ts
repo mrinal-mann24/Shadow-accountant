@@ -8,7 +8,7 @@
 
 import type { AppUser } from '@/lib/auth/types'
 import type { ChatTurn } from '@/lib/agent/scope'
-import type { ReminderProposal, SaveProposal } from './chat'
+import type { ClientMessageProposal, ReminderProposal, SaveProposal } from './chat'
 
 // ---------------------------------------------------------------- Bot Framework activities (subset we use)
 
@@ -174,4 +174,5 @@ export type AskShadow = (
   save?: SaveProposal
   closes?: string[]
   reminders?: ReminderProposal[]
+  clientMessage?: ClientMessageProposal
 }>

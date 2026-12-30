@@ -7,6 +7,7 @@ import { maskCredentials, maskTaxIds } from '@/lib/ai/redact'
 import { isTag, TAG_LABELS } from '@/components/accountant/ticket-intent'
 import { approvalOver, type NotSentReason } from '@/lib/touches/nudge-approval'
 import type { ApprovalView } from '@/lib/touches/nudge-job'
+import { draftDeadline, type ClientMessageView, type NotSentReason as MessageNotSentReason } from '@/lib/client-messages/ledger'
 import type { FollowUpAction, FollowUpCardData, FollowUpView } from '@/lib/followups/types'
 import { ROLE_LABELS } from '@/lib/auth/types'
 import {
@@ -316,6 +317,10 @@ export function helpCard(o: { siteUrl: string }): AdaptiveCard {
         ['Save', 'Paste a call transcript or meeting notes and say "save this for <client>". Press Save on the card to store it.'],
         ['Close', 'Say "close the GST ticket for <client>". I show the ticket. Press Close on the card.'],
         ['Remind', 'Say "remind <client> about the bank statement on Thursday at 11 am". Check the date and time on the card and press Set reminder.'],
+        [
+          'Send',
+          'Say "send <client> on Thursday at 12 pm: Kindly share the December data". I show the exact text and the WhatsApp group. It goes only after you press Approve.',
+        ],
         ['new chat', 'Forget our earlier messages and start fresh'],
         ['help', 'Show this card'],
       ]),
@@ -926,4 +931,83 @@ export function parseFollowUpAction(value: unknown): FollowUpCardData | null {
   const { action, followUpId, kind, ref } = r.data.action.data
   if (!followUpRefParts(ref, followUpId)) return null
   return { action, followUpId, kind, ref }
+}
+
+// ---------------------------------------------------------------- a WhatsApp message the team wrote (specs/client-messages.md)
+
+export const CLIENT_MESSAGE_VERB = 'client_message'
+
+export const MESSAGE_NOT_SENT: Record<MessageNotSentReason, string> = {
+  late: 'Shadow could not send it on time. Please message the client yourself, or ask me again.',
+  switched_off: 'sending messages is switched off for this client. Please message the client yourself.',
+  client_inactive: 'the client is now inactive in Shadow.',
+  group_changed: 'the WhatsApp group of the client has changed. Ask me again to send it to the new group.',
+  refused: 'WhatsApp did not accept it. Please message the client yourself.',
+}
+export const MESSAGE_UNCONFIRMED = 'Shadow could not confirm that it went out. Please check the WhatsApp group before you send it again.'
+
+/** "Thu, 31 Dec 2026, 12:00 pm" (IST) for an instant. */
+export function formatSendAt(iso: string): string {
+  const ist = new Date(Date.parse(iso) + 330 * 60_000).toISOString()
+  return formatRemindAt(ist.slice(0, 10), ist.slice(11, 16))
+}
+
+/**
+ * The approval card: client, WhatsApp group, time and the exact text, with Approve and Cancel. It always shows the
+ * message's current state; Cancel stays until the job has taken the message.
+ */
+export function clientMessageCard(m: ClientMessageView, o: { siteUrl: string; now: Date }): AdaptiveCard {
+  const client = safe(m.clientName, MAX_TITLE) || 'the client'
+  const closed = m.status === 'expired' || (m.status === 'draft' && o.now.getTime() >= draftDeadline(m))
+  const waiting = m.status === 'draft' && !closed
+  const when = m.sendAt ? formatSendAt(m.sendAt) : 'Now, about a minute after Approve'
+  const body: unknown[] = [
+    heading(waiting ? `Send this to ${client} on WhatsApp?` : `WhatsApp message to ${client}`),
+    facts([
+      ['Group', safe(m.groupName, MAX_TITLE) || 'Name not saved in Shadow'],
+      ['When', when],
+    ]),
+    // One block for each line: Teams does not reliably keep line breaks inside a block.
+    { type: 'Container', style: 'emphasis', items: m.text.split('\n').map((line) => ({ ...exact(line || ' '), spacing: 'None' })) },
+  ]
+  const by = m.approvedBy ? `, approved by ${clip(plainText(m.approvedBy.name || 'someone'), 80)}` : ''
+  const state = (value: string) => body.push(text(value, { weight: 'Bolder', separator: true, spacing: 'Medium' }))
+  const small = (value: string) => body.push(text(value, { isSubtle: true, size: 'Small' }))
+
+  if (waiting) {
+    if (!m.ownWords) body.push(text('Worded by Shadow, please read it.', { weight: 'Bolder', color: 'Warning' }))
+    small('Nothing is sent until you press Approve. The client sees it from the Virtual Accounting number.')
+  } else if (closed) state('Closed: it was not approved in time. Nothing was sent.')
+  else if (m.status === 'approved') state(m.sendAt ? `Scheduled for ${when}${by}.` : `Going out in about a minute${by}.`)
+  else if (m.status === 'sending') state(`Sending${by}.`)
+  else if (m.status === 'sent') state(`Sent${m.claimedAt ? `, ${formatIst(m.claimedAt)}` : ''}${by}.`)
+  else if (m.status === 'unconfirmed') state(MESSAGE_UNCONFIRMED)
+  else if (m.status === 'not_sent') state(`Not sent: ${MESSAGE_NOT_SENT[m.reason ?? 'late']}`)
+  else state('Cancelled. Nothing was sent.')
+
+  const button = (title: string, action: 'approve' | 'cancel', extra: Record<string, unknown> = {}) => ({
+    type: 'Action.Execute',
+    title,
+    verb: CLIENT_MESSAGE_VERB,
+    data: { action, id: m.id },
+    ...extra,
+  })
+  const actions: unknown[] = []
+  if (waiting) actions.push(button('Approve', 'approve', { style: 'positive' }), button('Cancel', 'cancel'))
+  else if (m.status === 'approved') actions.push(button('Cancel message', 'cancel'))
+  return card(body, [...actions, openUrl('Open client', clientUrl(o.siteUrl, m.clientId))])
+}
+
+const clientMessageSchema = z.object({
+  action: z.object({
+    type: z.literal('Action.Execute'),
+    verb: z.literal(CLIENT_MESSAGE_VERB),
+    data: z.object({ action: z.enum(['approve', 'cancel']), id }),
+  }),
+})
+
+/** The data of a client message card click, or null for anything else. */
+export function parseClientMessageAction(value: unknown): { action: 'approve' | 'cancel'; id: string } | null {
+  const r = clientMessageSchema.safeParse(value)
+  return r.success ? r.data.action.data : null
 }

@@ -38,6 +38,9 @@ import {
   type BotDeps,
 } from './bot'
 import type { PendingMeta, PendingSave, TeamsChatStore } from './chat'
+import type { ClientMessageInput } from '@/lib/data/client-messages'
+import type { ClientMessageView } from '@/lib/client-messages/ledger'
+import { ClientMessageError } from '@/lib/client-messages/rules'
 import type { SaveTranscriptInput } from '@/lib/data/transcripts'
 import { IssueRuleError, planNewIssue } from '@/lib/issues/rules'
 import type { IssueRow, IssueSource } from '@/lib/issues/types'
@@ -106,6 +109,20 @@ const fuView: FollowUpView = {
   reminderCount: 0,
   resolvedAt: null,
   resolvedBy: null,
+}
+
+const clientMessage: ClientMessageView = {
+  id: 'cm1',
+  clientId: 'c1',
+  clientName: 'Acme Traders',
+  groupId: '120363001',
+  groupName: 'Acme <> VA',
+  text: 'Kindly share the data',
+  ownWords: true,
+  sendAt: '2026-11-19T06:30:00.000Z',
+  requestedBy: { email: 'asha@x.in', name: 'Asha' },
+  createdAt: '2026-11-18T06:00:00.000Z',
+  status: 'draft',
 }
 
 type Sent = { serviceUrl: string; conversationId: string; activity: OutgoingActivity }
@@ -272,6 +289,13 @@ function setup(
     notify: vi.fn(async () => ({})),
   }
 
+  const clientMessages = {
+    draft: vi.fn(async (_u: AppUser, i: ClientMessageInput) => ({ ...clientMessage, text: i.text })),
+    attach: vi.fn(async () => {}),
+    approve: vi.fn(async (u: AppUser) => ({ ...clientMessage, status: 'approved' as const, approvedBy: { email: u.email, name: u.name }, approvedAt: NOW.toISOString() })),
+    cancel: vi.fn(async () => ({ ...clientMessage, status: 'cancelled' as const })),
+  }
+
   const deps: BotDeps = {
     chat,
     saveTranscript,
@@ -293,6 +317,7 @@ function setup(
     followUps,
     // Approval card clicks are tested in approval-cards.test.ts.
     approvals: { approve: vi.fn(), received: vi.fn() },
+    clientMessages,
     siteUrl: SITE,
     tenantId: TENANT,
     now: o.now ?? (() => NOW),
@@ -303,7 +328,7 @@ function setup(
   const runDeferred = async () => {
     for (const t of tasks.splice(0)) await t()
   }
-  return { deps, sent, updated, tasks, runDeferred, recorded, saved, data, followUps, ask, chat, chatRows, saveTranscript, chats, store, issues, issueRows, getMap: () => map }
+  return { deps, clientMessages, sent, updated, tasks, runDeferred, recorded, saved, data, followUps, ask, chat, chatRows, saveTranscript, chats, store, issues, issueRows, getMap: () => map }
 }
 
 function base(over: Partial<Activity> = {}): Activity {
@@ -1484,6 +1509,67 @@ describe('follow-up card clicks', () => {
     const r = await handleActivity(click({ action: 'start', ticketId: 't1', kind: 'ticket', ref: 't1' }), s.deps)
     expect(cardText(body(r).value)).toContain('Started by Admin One')
     expect(s.followUps.action).not.toHaveBeenCalled()
+  })
+})
+
+describe('a WhatsApp message to a client', () => {
+  const proposal = { clientId: 'c1', text: 'Kindly share the data', ownWords: true, date: '2026-11-19', time: '12:00' }
+  const messageClick = (data: Record<string, unknown>, over: Partial<Activity> = {}): Activity =>
+    base({ type: 'invoke', name: 'adaptiveCard/action', replyToId: 'card-1', value: { action: { type: 'Action.Execute', verb: 'client_message', data } }, ...over })
+
+  async function typed(o: Parameters<typeof setup>[0] = {}, draftError?: Error) {
+    const s = setup(o)
+    if (draftError) s.clientMessages.draft.mockRejectedValueOnce(draftError)
+    s.ask.mockResolvedValueOnce({ text: 'Check the card and press Approve.', citations: [], clientMessage: proposal })
+    await handleActivity(base({ text: 'send Acme tomorrow at 12 pm "Kindly share the data"' }), s.deps)
+    await s.runDeferred()
+    return s
+  }
+
+  it('the answer, then the card; the card is remembered and nothing is approved', async () => {
+    const s = await typed()
+    expect(s.sent).toHaveLength(2)
+    expect(cardText(s.sent[1].activity.attachments?.[0].content)).toContain('Send this to Acme Traders on WhatsApp?')
+    expect(s.clientMessages.draft).toHaveBeenCalledWith(expect.objectContaining({ email: 'asha@x.in' }), proposal, NOW)
+    expect(s.clientMessages.attach).toHaveBeenCalledWith(expect.objectContaining({ email: 'asha@x.in' }), 'cm1', { serviceUrl: SVC, conversationId: 'a:1on1', activityId: 'act-2' })
+    expect(s.clientMessages.approve).not.toHaveBeenCalled()
+  })
+
+  it('no card when the draft is refused: the reason follows the answer, and raw errors stay hidden', async () => {
+    const s = await typed({}, new ClientMessageError('Sending messages is not switched on.'))
+    expect(s.sent).toHaveLength(1)
+    expect(s.sent[0].activity.text).toContain('There is no card to approve: Sending messages is not switched on.')
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    const raw = await typed({}, new Error('settings: db.internal refused'))
+    expect(raw.sent[0].activity.text).not.toContain('db.internal')
+    vi.restoreAllMocks()
+  })
+
+  it('Approve and Cancel answer with the card as it is now', async () => {
+    const s = setup()
+    const a = await handleActivity(messageClick({ action: 'approve', id: 'cm1' }), s.deps)
+    expect(s.clientMessages.approve).toHaveBeenCalledWith(expect.objectContaining({ email: 'asha@x.in' }), 'cm1', { serviceUrl: SVC, conversationId: 'a:1on1', activityId: 'card-1' }, NOW)
+    expect(cardText(body(a).value)).toContain('Scheduled for Thu, 19 Nov 2026, 12:00 pm, approved by Asha')
+    const c = await handleActivity(messageClick({ action: 'cancel', id: 'cm1' }), s.deps)
+    expect(cardText(body(c).value)).toContain('Cancelled. Nothing was sent.')
+  })
+
+  it('refusals are friendly, a broken card is refused, and the text in a card is never used', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    const click = async (e: Error) => {
+      const s = setup()
+      s.clientMessages.approve.mockRejectedValueOnce(e)
+      return body(await handleActivity(messageClick({ action: 'approve', id: 'cm1', text: 'Changed text' }), s.deps)).value
+    }
+    expect(await click(new ForbiddenError())).toBe(REFUSAL)
+    expect(await click(new ViewAsReadOnlyError())).toBe(new ViewAsReadOnlyError().message)
+    expect(await click(new ClientMessageError('The WhatsApp group has changed.'))).toBe('The WhatsApp group has changed.')
+    expect(await click(new Error('db.internal'))).not.toContain('db.internal')
+    const s = setup()
+    expect((body(await handleActivity(messageClick({ action: 'send', id: 'cm1' }), s.deps)) as { statusCode: number }).statusCode).toBe(400)
+    await handleActivity(messageClick({ action: 'approve', id: 'cm1', text: 'Changed text' }), s.deps)
+    expect(JSON.stringify(s.clientMessages.approve.mock.calls)).not.toContain('Changed text')
+    vi.restoreAllMocks()
   })
 })
 

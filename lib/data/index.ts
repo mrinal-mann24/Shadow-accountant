@@ -21,6 +21,14 @@ export {
   type ApprovalAnswer,
   type OpenReminderApproval,
 } from './reminder-approvals'
+export {
+  clientMessageTarget,
+  draftClientMessage,
+  attachClientMessageCard,
+  approveClientMessage,
+  cancelClientMessage,
+  type ClientMessageInput,
+} from './client-messages'
 export { saveClientTranscript } from './transcripts'
 export { getClientScope, changeClientScope, SCOPE_EDIT_ROLES } from './client-scope'
 export { getPaymentDue } from './payment-due'

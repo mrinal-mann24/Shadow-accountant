@@ -6,6 +6,9 @@ import { isAccountantRole, type AppUser } from '@/lib/auth/types'
 import { ForbiddenError, ViewAsReadOnlyError } from '@/lib/auth/roles'
 import type { FollowUpAction, FollowUpCardData, FollowUpView } from '@/lib/followups/types'
 import type { ApprovalAnswer } from '@/lib/data/reminder-approvals'
+import type { ClientMessageInput } from '@/lib/data/client-messages'
+import type { ChatRef, ClientMessageView } from '@/lib/client-messages/ledger'
+import { ClientMessageError } from '@/lib/client-messages/rules'
 import { APPROVAL_NOT_FOUND, APPROVAL_NOT_SAVED, APPROVAL_REFUSED, RECEIVED_NOT_DONE, TRIAL_OVER } from '@/lib/touches/nudge-approval'
 import type { ApprovalView } from '@/lib/touches/nudge-job'
 import { REMINDER_BLOCKS } from '@/lib/touches/reminder-check'
@@ -13,6 +16,8 @@ import {
   APPROVAL_VERB,
   approvalCard,
   cardAttachment,
+  CLIENT_MESSAGE_VERB,
+  clientMessageCard,
   closeTicketCard,
   escalationCard,
   followUpCard,
@@ -24,6 +29,7 @@ import {
   myIssuesCard,
   parseApprovalAction,
   parseCardAction,
+  parseClientMessageAction,
   parseIssueDraftAction,
   parseFollowUpAction,
   parseRemindAction,
@@ -109,6 +115,18 @@ export type BotApprovals = {
   received: (user: AppUser, id: string, followUpId: string, now?: Date) => Promise<ApprovalAnswer>
 }
 
+export type BotClientMessages = {
+  /**
+   * lib/data client-messages: the client's senior_accountant or intern, or an admin, and only the person who asked may
+   * answer. They only record; the client-messages job sends. Throw ForbiddenError (also while viewing as someone) or
+   * ClientMessageError, whose message is safe to show.
+   */
+  draft: (user: AppUser, input: ClientMessageInput, now?: Date) => Promise<ClientMessageView>
+  attach: (user: AppUser, id: string, chat: ChatRef) => Promise<void>
+  approve: (user: AppUser, id: string, chat: ChatRef, now?: Date) => Promise<ClientMessageView>
+  cancel: (user: AppUser, id: string, now?: Date) => Promise<ClientMessageView>
+}
+
 export type BotIssues = {
   /** lib/data createIssue: any role, from the session user. Throws ViewAsReadOnlyError, ZodError or IssueRuleError. */
   create: (user: AppUser, input: unknown, opts: { source: IssueSource; context?: unknown; now?: Date }) => Promise<IssueRow>
@@ -127,6 +145,8 @@ export type BotDeps = {
   followUps: BotFollowUps
   /** Approval of client reminders (specs/followup-approval.md). */
   approvals: BotApprovals
+  /** WhatsApp messages the team writes here (specs/client-messages.md). */
+  clientMessages: BotClientMessages
   /** 1:1 chat memory and pending saves (table teams_chat). */
   chat: TeamsChatStore
   /** lib/data saveClientTranscript: checks the user's access to the client again. */
@@ -496,6 +516,7 @@ async function handleCardAction(activity: Activity, deps: BotDeps): Promise<BotR
   if (isSaveVerb(activity.value)) return handleSaveAction(activity, deps)
   if (verbOf(activity.value) === REMIND_VERB) return handleRemindAction(activity, deps)
   if (verbOf(activity.value) === APPROVAL_VERB) return handleApprovalAction(activity, deps)
+  if (verbOf(activity.value) === CLIENT_MESSAGE_VERB) return handleClientMessageAction(activity, deps)
   if (verbOf(activity.value) === ISSUE_VERB) return handleIssueAction(activity, deps)
   const data = parseCardAction(activity.value)
   if (!data || !refMatchesTicket(data)) return invokeBadRequest(INVALID_CARD)
@@ -799,6 +820,36 @@ async function handleApprovalAction(activity: Activity, deps: BotDeps): Promise<
   return invokeCard(build(r.view, note))
 }
 
+// ---------------------------------------------------------------- client message card clicks
+
+function clientMessageError(e: unknown): string {
+  if (e instanceof ViewAsReadOnlyError || e instanceof ClientMessageError) return e.message
+  if (e instanceof ForbiddenError) return REFUSAL
+  console.error('[teams-bot] client message failed:', errorMessage(e))
+  return FAILED
+}
+
+// Approve and Cancel only record the answer (settings 'client_messages'); the client-messages job sends. The answer is
+// the card in its current state, so a second click or an old card shows what really happened.
+async function handleClientMessageAction(activity: Activity, deps: BotDeps): Promise<BotReply> {
+  const data = parseClientMessageAction(activity.value)
+  if (!data) return invokeBadRequest(INVALID_CARD)
+  const who = await identify(activity, deps)
+  if (who.kind === 'unknown') return invokeMessage(NOT_SET_UP)
+  if (who.kind === 'failed') return invokeMessage(LOOKUP_FAILED)
+  const now = (deps.now ?? (() => new Date()))()
+  const chat: ChatRef = { serviceUrl: activity.serviceUrl, conversationId: activity.conversation.id, activityId: activity.replyToId ?? null }
+  try {
+    const m =
+      data.action === 'approve'
+        ? await deps.clientMessages.approve(who.user, data.id, chat, now)
+        : await deps.clientMessages.cancel(who.user, data.id, now)
+    return invokeCard(clientMessageCard(m, { siteUrl: deps.siteUrl, now }))
+  } catch (e) {
+    return invokeMessage(clientMessageError(e))
+  }
+}
+
 // ---------------------------------------------------------------- messages
 
 const LINK_ESCALATIONS = /^link\s+escalations$/i
@@ -926,6 +977,7 @@ async function handleMessage(activity: Activity, deps: BotDeps): Promise<BotRepl
     let out: string
     let answerText = ''
     const cards: AdaptiveCard[] = []
+    let toApprove: ClientMessageView | null = null
     try {
       const r = await deps.ask(user, message, { history: historyTurns(history), teams: true })
       answerText = r.text
@@ -942,6 +994,13 @@ async function handleMessage(activity: Activity, deps: BotDeps): Promise<BotRepl
       }
       // The tool checked role, scope, kind and the date rule; the click checks them all again.
       for (const p of r.reminders ?? []) cards.push(remindCard(p, { siteUrl: deps.siteUrl }))
+      if (r.clientMessage) {
+        try {
+          toApprove = await deps.clientMessages.draft(user, r.clientMessage, now)
+        } catch (e) {
+          out += `\n\nThere is no card to approve: ${clientMessageError(e)}`
+        }
+      }
       if (r.save) {
         const content = textToSave(r.save, message, history)
         if (!content) {
@@ -963,6 +1022,18 @@ async function handleMessage(activity: Activity, deps: BotDeps): Promise<BotRepl
     }
     await reply(plain(out))
     for (const card of cards) await reply(cardAttachment(card))
+    if (toApprove) {
+      const posted = await reply(cardAttachment(clientMessageCard(toApprove, { siteUrl: deps.siteUrl, now })))
+      try {
+        await deps.clientMessages.attach(user, toApprove.id, {
+          serviceUrl: activity.serviceUrl,
+          conversationId: activity.conversation.id,
+          activityId: posted.id || null,
+        })
+      } catch (e) {
+        console.error('[teams-bot] client message card not saved:', errorMessage(e)) // Approve saves it too
+      }
+    }
     if (answerText) {
       try {
         await deps.chat.addTurns(email, [{ kind: 'assistant', content: answerText }])

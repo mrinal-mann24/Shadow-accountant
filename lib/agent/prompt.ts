@@ -15,6 +15,7 @@ function clean(name: string): string {
 /** " (accountant: X, open tickets: N)" from what is known, or "" when nothing is. */
 function clientFacts(c: ScopedClient): string {
   const parts: string[] = [];
+  if (c.aka?.length) parts.push(`also known as: ${c.aka.map(clean).join("; ")}`);
   if (c.inactive) parts.push("inactive");
   if (c.accountant !== undefined) parts.push(`accountant: ${c.accountant ? clean(c.accountant) : "not assigned"}`);
   if (typeof c.openTickets === "number") parts.push(`open tickets: ${c.openTickets}`);
@@ -99,7 +100,8 @@ export const SHADOW_GUIDE = [
   '- Follow-ups: promises the team made ("will send by Friday"), documents the team asked the client for, and repeat asks (the client asking again). Documents are chased every 2 business days, up to 3 times, then escalated. Missed promises are escalated.',
   "- Health score: a service score from 0 to 100 (higher is better) and a mood score, worked out every morning from reply times, open tickets and the client's tone, with the top reasons.",
   '- In Teams 1:1 chat: cards arrive here: new tickets, reminders and follow-ups to the interns of the client first, escalations to its Senior Accountant. Interns and Senior Accountants can press Close or Not a ticket on a ticket card; Start, Reassign and Ping are for Admins. Commands: "help", "new chat" (forget this chat). A pasted call transcript or meeting notes can be saved to a client with a Save button.',
-  "- Shadow cannot send WhatsApp messages to clients (neither this chat nor the web app): the team replies in the client's WhatsApp group. To change tickets use the card buttons or the Shadow web app.",
+  "- WhatsApp messages to clients: in the Teams 1:1 chat with Shadow, a Senior Accountant, intern or Admin can ask Shadow to send a text to a client's WhatsApp group, now or at a chosen time. It goes only after they press Approve on a card with the exact text, and only for clients where this is switched on. The web app cannot do this; there the team replies in the client's WhatsApp group.",
+  "- To change tickets use the card buttons or the Shadow web app.",
   "- Clients marked inactive in the list are churned or parked; count and talk about active clients unless the user asks about inactive ones.",
 ].join("\n");
 
@@ -122,6 +124,7 @@ export function buildSystemPrompt(o: {
         "</clients>",
         "Pass the matching clientId to tools. If the question does not say which client and it matters, ask the user which client they mean.",
         'A person\'s name (for example "Puneeth") is usually an accountant, not a client: use the accountant in the list above. For tickets across several clients or one accountant\'s clients, use listTicketsAcross instead of calling getTickets once per client.',
+        "People often use the company or WhatsApp group name: match it against the names after \"also known as\" too, and use the saved name in your answer. If a name fits more than one client or group in the list, ask which one.",
         "If the user asks about a client that is not in this list, say it is not in their list of clients (they may not have access to it). Do not say it does not exist, and do not guess.",
         `Pick the tool that fits: clientsOverview (my clients, health, who is waiting, who needs attention), listTicketsAcross (tickets across clients, by accountant, date or tag), recentActivity (what happened today or recently), recentMessages (a client's latest messages in order), getFollowUps (promises, documents, repeat asks), getScope (the client's agreed scope of service and its sign-off)${canSeeTeam(o.user) ? ", teamOverview (each accountant's workload)" : ""}.`,
       ].join("\n");
